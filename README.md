@@ -19,7 +19,7 @@ src/python_library/
 ├── job_queue/      # Job 큐 추상화
 ├── process/        # 멀티프로세스 기반 병렬 처리
 ├── thread/         # 멀티스레드 기반 병렬 처리
-├── messaging/      # 서버 간 메시지 통신 코어 (봉투, 코덱, 전송 계약, Redis Streams 전송) · 선택 설치 messaging
+├── messaging/      # 서버 간 메시지 통신 코어 (봉투, 코덱, 전송 계약, Redis Streams 전송, TTL 상태 저장소) · 선택 설치 messaging
 ├── category/       # 계층적 컴포넌트 조직 (Composite 패턴)
 ├── configure/      # conf 기반 설정 관리 (Singleton)
 ├── delegate/       # 타입 안전한 콜백 패턴 (Action, Func)
@@ -67,6 +67,7 @@ IDB (interface)
 | 새 암호화 알고리즘 | `IPasswordCrypto`, `IPasswordCryptoHasher`, `IPasswordCryptoFactory`, `IPasswordCryptoInfoFactory` | `security/password/bcrypt/` |
 | 새 Job | `IJob` (`execute()` 구현) | `job/` |
 | 새 메시지 브로커 (Kafka 등) | `IStreamClient`, `ITransportInfoFactory` (전송 계약 테스트 통과) | `messaging/transport/kafka/` |
+| 새 상태 저장소 (etcd 등) | `IStateStore` (상태 저장소 계약 테스트 통과) | `messaging/store/` |
 
 ---
 

@@ -27,6 +27,11 @@ else:
     from redis import Redis
 
     from python_library.messaging.protocol import E_MESSAGE_KIND, Envelope, Message
+    from python_library.messaging.store import (
+        InMemoryStateStore,
+        IStateStore,
+        RedisStateStore,
+    )
     from python_library.messaging.transport import (
         InMemoryStreamClient,
         InMemoryTransportInfoFactory,
@@ -110,7 +115,8 @@ else:
         return f"python-library-test:{uuid.uuid4().hex}:"
 
     def _delete_keys(url: str, prefix: str) -> None:
-        with Redis.from_url(url, decode_responses=True) as redis:
+        # 상태 저장소 테스트가 UTF-8이 아닌 키도 남기므로 키를 디코딩하지 않고 지운다.
+        with Redis.from_url(url) as redis:
             for key in redis.scan_iter(match=f"{prefix}*"):
                 redis.delete(key)
 
@@ -172,6 +178,61 @@ else:
         factories = {
             "in_memory": _in_memory_harness,
             "redis": lambda: _redis_harness(request.getfixturevalue("redis_url")),
+        }
+        harness = factories[request.param]()
+        yield harness
+        harness.close()
+
+    @dataclass(frozen=True)
+    class StateStoreHarness:
+        store: IStateStore
+        # 만료를 확인할 때 쓰는 TTL. Redis는 실제로 기다리므로 짧다.
+        short_ttl: timedelta
+        pass_ttl: Callable[[timedelta], None]
+        close: Callable[[], None]
+
+    def _in_memory_state_store_harness() -> StateStoreHarness:
+        clock = FakeClock()
+
+        def pass_ttl(ttl: timedelta) -> None:
+            clock.now += ttl.total_seconds()
+
+        return StateStoreHarness(
+            store=InMemoryStateStore(clock),
+            short_ttl=timedelta(seconds=30),
+            pass_ttl=pass_ttl,
+            close=lambda: None,
+        )
+
+    # 테스트의 각 단계가 이 시간 안에 끝나야 의도하지 않은 만료가 없다.
+    REDIS_TEST_SHORT_TTL = timedelta(milliseconds=300)
+    # Redis 서버 시계와 이 프로세스의 sleep이 어긋나도 TTL을 확실히 넘기도록 더 기다린다.
+    REDIS_TTL_MARGIN = timedelta(milliseconds=50)
+
+    def _redis_state_store_harness(url: str) -> StateStoreHarness:
+        prefix = _new_redis_prefix()
+        store = RedisStateStore.from_url(url, key_prefix=prefix)
+
+        def close() -> None:
+            _delete_keys(url, prefix)
+            store.close()
+
+        return StateStoreHarness(
+            store=store,
+            short_ttl=REDIS_TEST_SHORT_TTL,
+            pass_ttl=lambda ttl: time.sleep((ttl + REDIS_TTL_MARGIN).total_seconds()),
+            close=close,
+        )
+
+    @pytest.fixture(params=["in_memory", "redis"])
+    def state_store_harness(
+        request: pytest.FixtureRequest,
+    ) -> Iterator[StateStoreHarness]:
+        factories = {
+            "in_memory": _in_memory_state_store_harness,
+            "redis": lambda: _redis_state_store_harness(
+                request.getfixturevalue("redis_url")
+            ),
         }
         harness = factories[request.param]()
         yield harness
