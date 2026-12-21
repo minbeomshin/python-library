@@ -8,7 +8,8 @@ Singleton 패턴을 제공하는 패키지.
 ```
 Singleton
   instance(*args, **kwargs) -> Self
-  reset() -> None   # 테스트 전용
+  has_instance() -> bool   # 이 클래스의 인스턴스가 이미 만들어졌는지 (만들지 않고 확인)
+  reset() -> None          # 테스트 전용
 ```
 
 ---

@@ -23,6 +23,10 @@ class Singleton:
         return cast(Self, cls.__instance)
 
     @classmethod
+    def has_instance(cls) -> bool:
+        return cls.__instance is not None
+
+    @classmethod
     def reset(cls) -> None:
         """테스트 전용. 이 클래스의 인스턴스를 비워 다음 instance() 호출이 새로 만들게 한다."""
         with cls.__lock:
