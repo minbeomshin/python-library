@@ -138,7 +138,7 @@ worker = factory.create_transport("normalizer/host-b/0")
 client.close()
 ```
 
-`RedisStreamClient(redis)`로 직접 만든 redis-py 클라이언트를 넘겨도 된다. 이때 클라이언트는 `decode_responses=True`, `protocol=2`로 만들어야 한다(redis-py 8은 `protocol`을 주지 않으면 RESP3로 붙는다). 블로킹 읽기가 최대 `RedisStreamClient.CLAIM_CHECK_INTERVAL`(1초)까지 기다리고 네트워크 왕복이 더해지므로 `socket_timeout`을 두면 그 두 배 이상이어야 한다. 조건을 어기면 `ValueError`를 던진다. redis-py 8의 `legacy_responses`를 끄면 응답 형태가 바뀌므로 이것도 거부한다. `from_url`은 URL 쿼리와 인자에 무엇이 있든 `decode_responses`와 `protocol`을 알아서 맞추고 `legacy_responses`는 무시한다. `close()`는 `from_url`로 만든 클라이언트만 닫으므로, 직접 넘긴 클라이언트는 만든 쪽이 닫는다.
+`RedisStreamClient(redis)`로 직접 만든 redis-py 클라이언트를 넘겨도 된다. 이때 클라이언트는 `decode_responses=True`, `protocol=2`로 만들어야 한다(redis-py 8은 `protocol`을 주지 않으면 RESP3로 붙는다). 블로킹 읽기가 최대 `RedisStreamClient.CLAIM_CHECK_INTERVAL`(1초)까지 기다리고 네트워크 왕복이 더해지므로 `socket_timeout`을 두면 그 두 배 이상이어야 한다. 조건을 어기면 `ValueError`를 던진다. redis-py 8의 `legacy_responses`를 끄면 응답 형태가 바뀌므로 이것도 거부한다. `from_url`은 URL 쿼리와 인자에 무엇이 있든 `decode_responses`와 `protocol`을 알아서 맞추고 `legacy_responses`는 무시한다. `close()`는 `from_url`로 만든 클라이언트만 닫으므로, 직접 넘긴 클라이언트는 만든 쪽이 닫는다. 생성자와 `from_url`은 처리가 끝난 메시지를 남길 기간 `retention`(기본 1일)을 받는다(아래 "스트림 길이 관리").
 
 | 계약 | Redis에서 하는 일 |
 |---|---|
@@ -151,17 +151,31 @@ client.close()
 | `touch()` | `XCLAIM ... JUSTID`. 소유자는 바꾸지 않는다. 처리 중에 항목이 지워졌으면 `False`를 돌려준다 |
 | `release()` | `XCLAIM ... TIME 0 JUSTID`로 `__released__` 소비자에게 넘겨 곧바로 넘겨받을 수 있게 한다. 다음 receive가 받고, 이미 기다리고 있는 receive는 다음 확인 때(최대 `min(claim_idle, 1초)` 뒤) 받는다. 다시 발행하지 않으므로 다른 그룹에는 영향이 없다 |
 | `reject()`, DLQ 이동 | DLQ 스트림에 `XADD`하고 원본은 `XACK`. 두 명령을 스크립트 하나로 실행하므로 DLQ에 한 번만 들어간다 |
+| 스트림 길이 | 모든 그룹이 처리를 마친 지점과 `retention` 이전 시각 중 앞선 쪽을 구해 `XTRIM ... MINID`로 그 앞을 자른다. receive가 읽은 뒤 주소마다 `TRIM_INTERVAL`(1분)에 한 번 실행한다 |
 
 - `touch()`, `release()`, `reject()`는 전달 횟수가 받은 때와 같고 release하지 않았을 때만 반영한다. 확인과 변경은 스크립트 하나로 실행하므로 그 사이에 다른 소비자가 넘겨받지 못한다.
 - 블로킹 읽기 중에 스트림이나 그룹이 지워지면(7.0은 `UNBLOCKED`, 그 밖에는 `NOGROUP`으로 알린다) 그룹을 다시 만들고 계속 읽는다.
-- 스트림은 남고 그룹만 지워지면(`XGROUP DESTROY`) 다음에 읽을 때 새 그룹으로 보고 스트림에 남은 항목을 처음부터 다시 받는다. ack한 항목도 지우지 않으므로 이미 처리한 메시지가 다시 오며, 받는 쪽은 봉투의 `id`로 중복을 거른다. 그룹을 지우기 전에 받은 전달은 전달 횟수만 맞으면 다시 전달된 같은 메시지로 보므로, 그 전달로 `touch()`, `release()`, `reject()`를 하면 지금 그 메시지를 처리하는 다른 소비자의 전달에 반영될 수 있다. 그룹을 지울 때는 소비자를 먼저 멈춘다.
+- 스트림은 남고 그룹만 지워지면(`XGROUP DESTROY`) 다음에 읽을 때 새 그룹으로 보고 스트림에 남은 항목을 처음부터 다시 받는다. 처리가 끝난 항목도 `retention` 동안은 남아 있으므로 이미 처리한 메시지가 다시 오며, 받는 쪽은 봉투의 `id`로 중복을 거른다. 그룹을 지우기 전에 받은 전달은 전달 횟수만 맞으면 다시 전달된 같은 메시지로 보므로, 그 전달로 `touch()`, `release()`, `reject()`를 하면 지금 그 메시지를 처리하는 다른 소비자의 전달에 반영될 수 있다. 그룹을 지울 때는 소비자를 먼저 멈춘다.
 - `XINFO CONSUMERS`에 `__released__` 소비자가 보이는 것은 정상이다.
-- ack한 항목도 스트림에서 지우지 않는다. 스트림 길이 관리는 아직 하지 않는다.
 - 6.2 이후 명령만 쓰고 8.x 기능(`XTRIM ... ACKED`, `XREADGROUP ... CLAIM`)은 쓰지 않는다.
+
+### 스트림 길이 관리
+
+처리가 끝난 메시지는 지우고, 디버깅용으로 최근 `retention`(기본 1일)만 남긴다. 버스의 메모리에는 처리를 기다리는 메시지만 남게 하기 위해서다.
+
+- 그룹마다 ack하지 않은 가장 오래된 항목(없으면 마지막으로 전달한 항목의 다음)을 기준점으로 삼고, 모든 그룹의 기준점과 `서버 시각 - retention` 중 가장 앞선 ID를 `XTRIM ... MINID`에 넘긴다. 한 그룹이라도 ack하지 않았거나 아직 전달받지 않은 항목과 그 뒤의 항목은 남는다. release한 항목도 ack 전이므로 남는다.
+- 기준점 계산과 `XTRIM`은 스크립트 하나로 실행한다. 그 사이에 그룹이 새로 생겨도 그 그룹이 받을 항목을 지우지 않는다.
+- 시각은 Redis 서버 시계로 잰다. 항목 ID의 밀리초도 서버가 정하므로 클라이언트 시계가 어긋나도 보존 기간이 맞다.
+- 그룹이 하나도 없는 주소는 지우지 않는다. 서비스가 처음 뜨기 전에 보낸 COMMAND를 잃지 않기 위해서다. 그래서 아무도 구독하지 않는 주소는 계속 쌓인다.
+- DLQ 주소(`dlq.`)는 지우지 않는다. DLQ를 읽은 그룹이 ack해도 원본은 저장소에서 직접 조회해야 하므로 운영자가 정리한다.
+- 새로 생긴 그룹은 남아 있는 항목부터 받는다. 이미 지워진 메시지는 받지 못한다.
+- receive가 읽은 뒤에 주소마다 `TRIM_INTERVAL`(1분)에 한 번 자동으로 실행한다. 읽기 전에 자르면 그룹을 지운 뒤 다시 읽을 때 그 그룹이 기준점에 들지 못해, 다시 받아야 할 항목이 지워지기 때문이다. 바로 지우려면 `client.trim(address)`를 부른다(지운 항목 수를 돌려준다).
+- 자동 실행이 실패하면(`XTRIM` 권한이 없는 ACL 계정, 연결 오류 등) 경고 로그만 남기고 받은 메시지는 그대로 돌려준다. 받은 메시지는 이미 이 소비자에게 전달된 상태라, 여기서 오류를 던지면 `claim_idle`이 지날 때까지 아무도 처리하지 못하기 때문이다.
+- `XTRIM ... ACKED`(Redis 8.2)는 이 일을 한 번에 하지만 지원 하한에 없어 쓰지 않는다.
 
 ### 테스트
 
-`REDIS_URL`을 주면 계약 테스트 전체와 Redis 구현별 테스트(넘겨받을 메시지로 깨어나기, kill -9 뒤 복구, 처리 중 지워진 항목, 긴 PEL 뒤의 넘겨받기, PEL 다시 훑지 않기, 블로킹 중 스트림 삭제, 재시작 즉시 복구, DLQ에 한 번만)가 Redis에서도 돈다. 없으면 skip한다. 테스트마다 `python-library-test:<uuid>:`로 시작하는 키만 쓰고 끝나면 지운다.
+`REDIS_URL`을 주면 계약 테스트 전체와 Redis 구현별 테스트(넘겨받을 메시지로 깨어나기, kill -9 뒤 복구, 처리 중 지워진 항목, 긴 PEL 뒤의 넘겨받기, PEL 다시 훑지 않기, 블로킹 중 스트림 삭제, 재시작 즉시 복구, DLQ에 한 번만, 스트림 길이 관리)가 Redis에서도 돈다. 없으면 skip한다. 테스트마다 `python-library-test:<uuid>:`로 시작하는 키만 쓰고 끝나면 지운다.
 
 ```bash
 $ docker run -d --rm -p 6379:6379 redis:6.2-alpine

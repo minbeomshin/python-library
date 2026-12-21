@@ -1,3 +1,4 @@
+import logging
 import math
 import threading
 import time
@@ -7,10 +8,13 @@ from typing import Any, ClassVar, Self
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from redis import Redis
-from redis.exceptions import ResponseError
+from redis.exceptions import RedisError, ResponseError
 
+from python_library.messaging.protocol.address import Address
 from python_library.messaging.transport.stream_client import IStreamClient
 from python_library.messaging.transport.stream_entry import StreamEntry
+
+logger = logging.getLogger(__name__)
 
 
 class RedisStreamClient(IStreamClient):
@@ -18,7 +22,7 @@ class RedisStreamClient(IStreamClient):
 
     주소 하나가 스트림 하나이고, 그룹은 Redis 소비자 그룹이다. 주소 앞에 ``key_prefix``를 붙인 이름을 스트림 키로 쓴다.
     Redis 6.2·Valkey 7.2 이상에서 동작한다. 클러스터는 지원하지 않는다(DLQ로 옮길 때 키 두 개를 한 스크립트에서 쓴다).
-    ack한 항목도 스트림에서 지우지 않는다. 스트림 길이 관리는 아직 하지 않는다.
+    모든 그룹이 처리를 마쳤고 ``retention``보다 오래된 항목은 지운다(``trim()``). 그룹이 없는 주소와 DLQ 주소는 지우지 않는다.
     """
 
     # XREADGROUP BLOCK은 새 항목에만 깨어나므로, 기다리는 동안 이 간격으로 넘겨받을 항목을 확인한다.
@@ -27,6 +31,10 @@ class RedisStreamClient(IStreamClient):
     CLAIM_CHECK_INTERVAL: ClassVar[timedelta] = timedelta(seconds=1)
     # 넘겨받을 항목을 찾을 때 스크립트 한 번에 훑는 PEL 항목 수. 클수록 왕복이 줄고 서버를 오래 막는다.
     CLAIM_SCAN_COUNT: ClassVar[int] = 100
+    # 처리가 끝난 항목도 디버깅용으로 이 기간만큼 남긴다.
+    DEFAULT_RETENTION: ClassVar[timedelta] = timedelta(days=1)
+    # fetch가 주소마다 이 간격에 한 번만 trim한다. 보존 기간이 길어 자주 지울 필요가 없고, 그룹 수만큼 XPENDING을 부르므로 매번 하지 않는다.
+    TRIM_INTERVAL: ClassVar[timedelta] = timedelta(minutes=1)
     # 그룹 없이 읽는 소비자(inbox, inst 주소)도 Redis에서는 그룹이 있어야 ack와 재시작 복구를 할 수 있어 이 이름으로 읽는다.
     UNGROUPED: ClassVar[str] = "__ungrouped__"
     # release한 항목은 이 이름의 소비자로 넘겨 둔다. 받았던 전달로 다시 touch·release·reject하면 소유자가 달라 무시된다.
@@ -157,12 +165,54 @@ if stopped or #pending == scan then return {'(' .. last, result} end
 return {'', result}
 """
 
-    def __init__(self, redis: Redis, key_prefix: str = "") -> None:
+    # 기준점 계산과 XTRIM 사이에 그룹이 새로 생기면 그 그룹이 받을 항목을 지우게 되므로 스크립트 하나로 실행한다.
+    # 그룹의 기준점은 ack하지 않은 가장 오래된 항목, 없으면 마지막으로 전달한 항목의 바로 다음이다. 그 앞은 그 그룹이 모두 ack했다.
+    # 시각은 서버 시계(TIME)로 잰다. 항목 ID의 밀리초도 서버가 정하므로 클라이언트 시계가 어긋나도 보존 기간이 맞다.
+    # 큰 수를 Lua 숫자 그대로 문자열로 바꾸면 지수 표기가 될 수 있어 string.format('%d')로 쓴다.
+    # XTRIM ... ACKED(8.2)는 이 일을 한 번에 하지만 지원 하한(6.2)에 없어 쓰지 않는다.
+    _TRIM_SCRIPT: ClassVar[str] = """
+local key = KEYS[1]
+if redis.call('EXISTS', key) == 0 then return 0 end
+local groups = redis.call('XINFO', 'GROUPS', key)
+-- 그룹이 없으면 아직 아무도 읽지 않은 주소다. 서비스가 뜨기 전에 보낸 메시지를 지우지 않는다.
+if #groups == 0 then return 0 end
+local function parse(id)
+  local dash = string.find(id, '-', 1, true)
+  return tonumber(string.sub(id, 1, dash - 1)), tonumber(string.sub(id, dash + 1))
+end
+local now = redis.call('TIME')
+local min_ms = tonumber(now[1]) * 1000 + math.floor(tonumber(now[2]) / 1000) - tonumber(ARGV[1])
+local min_seq = 0
+for _, info in ipairs(groups) do
+  local fields = {}
+  for i = 1, #info, 2 do fields[info[i]] = info[i + 1] end
+  local ms, seq
+  if tonumber(fields['pending']) > 0 then
+    ms, seq = parse(redis.call('XPENDING', key, fields['name'])[2])
+  else
+    ms, seq = parse(fields['last-delivered-id'])
+    seq = seq + 1
+  end
+  if ms < min_ms or (ms == min_ms and seq < min_seq) then
+    min_ms, min_seq = ms, seq
+  end
+end
+if min_ms < 0 then return 0 end
+return redis.call('XTRIM', key, 'MINID', string.format('%d-%d', min_ms, min_seq))
+"""
+
+    def __init__(
+        self, redis: Redis, key_prefix: str = "", retention: timedelta | None = None
+    ) -> None:
         """``redis``는 ``decode_responses=True``, ``protocol=2``로 만들고 ``legacy_responses``를 끄지 않은 클라이언트여야 한다.
 
         블로킹 읽기가 ``CLAIM_CHECK_INTERVAL``까지 기다리므로 ``socket_timeout``을 두면 그 두 배 이상이어야 한다.
-        이 조건을 어기면 ``ValueError``를 던진다. 넘겨준 ``redis``는 ``close()``가 닫지 않으므로 만든 쪽이 닫는다.
+        ``retention``은 처리가 끝난 항목을 남길 기간이고, ``None``이면 ``DEFAULT_RETENTION``(1일)이다.
+        이 조건을 어기거나 ``retention``이 음수면 ``ValueError``를 던진다. 넘겨준 ``redis``는 ``close()``가 닫지 않으므로 만든 쪽이 닫는다.
         """
+        retention = self.DEFAULT_RETENTION if retention is None else retention
+        if retention < timedelta(0):
+            raise ValueError("retention must not be negative")
         connection = redis.get_connection_kwargs()
         if not connection.get("decode_responses"):
             raise ValueError("redis client must be created with decode_responses=True")
@@ -190,13 +240,24 @@ return {'', result}
         self._dead_letter = redis.register_script(self._DEAD_LETTER_SCRIPT)
         self._recover = redis.register_script(self._RECOVER_SCRIPT)
         self._claim = redis.register_script(self._CLAIM_SCRIPT)
+        self._trim = redis.register_script(self._TRIM_SCRIPT)
+        # XTRIM MINID는 밀리초 단위다. 내림하면 보존 기간보다 일찍 지우므로 올림한다.
+        self._retention_ms = math.ceil(retention / timedelta(milliseconds=1))
+        self._trim_lock = threading.Lock()
+        self._trimmed_at: dict[str, float] = {}
         self._scan_lock = threading.Lock()
         self._scan_started: dict[tuple[str, str, int], float] = {}
         self._scan_cursors: dict[tuple[str, str, int], str] = {}
 
     @classmethod
-    def from_url(cls, url: str, key_prefix: str = "", **kwargs: Any) -> Self:
-        """``kwargs``는 redis-py ``Redis.from_url``에 넘긴다.
+    def from_url(
+        cls,
+        url: str,
+        key_prefix: str = "",
+        retention: timedelta | None = None,
+        **kwargs: Any,
+    ) -> Self:
+        """``kwargs``는 redis-py ``Redis.from_url``에 넘긴다. ``retention``은 생성자와 같다.
 
         ``decode_responses``와 ``protocol``은 URL과 ``kwargs``에 있어도 이 클래스가 정한 값으로 덮고, ``legacy_responses``는 무시한다.
         """
@@ -218,7 +279,7 @@ return {'', result}
             **{**options, **cls._REQUIRED_OPTIONS},
         )
         try:
-            client = cls(redis, key_prefix)
+            client = cls(redis, key_prefix, retention)
         except ValueError:
             redis.close()
             raise
@@ -240,7 +301,38 @@ return {'', result}
         reply: Any = self._redis.xrange(self._key(address))
         return [dict(fields) for _, fields in reply]
 
+    def trim(self, address: str) -> int:
+        """모든 그룹이 처리를 마쳤고 ``retention``보다 오래된 항목을 지우고, 지운 항목 수를 돌려준다.
+
+        한 그룹이라도 ack하지 않았거나 아직 전달받지 않은 항목과 그 뒤의 항목은 남는다. release한 항목도 ack 전이므로 남는다.
+        그룹이 없는 주소는 지우지 않는다. 아직 읽기 시작하지 않은 서비스가 받을 메시지이기 때문이다.
+        DLQ 주소도 지우지 않는다. 원본을 저장소에서 직접 조회해야 하므로 운영자가 정리한다.
+        ``fetch()``가 읽은 뒤에 주소마다 ``TRIM_INTERVAL``에 한 번 부르므로 보통은 직접 부르지 않아도 된다.
+        """
+        if Address.is_dlq(address):
+            return 0
+        return int(
+            self._trim(keys=[self._key(address)], args=[str(self._retention_ms)])
+        )
+
     def fetch(
+        self,
+        address: str,
+        group: str | None,
+        consumer: str,
+        max_count: int,
+        claim_idle: timedelta,
+        wait: timedelta,
+    ) -> list[StreamEntry]:
+        entries = self._fetch_entries(
+            address, group, consumer, max_count, claim_idle, wait
+        )
+        # 읽은 뒤에 자른다. 먼저 자르면 주소를 처음 읽는 그룹은 아직 그룹이 없어 기준점에 들지 못하고,
+        # 다른 그룹이 처리를 마친 항목이 이 그룹이 받기 전에 지워진다.
+        self._trim_if_due(address)
+        return entries
+
+    def _fetch_entries(
         self,
         address: str,
         group: str | None,
@@ -400,6 +492,27 @@ return {'', result}
             if entries:
                 return entries
         return []
+
+    def _trim_if_due(self, address: str) -> None:
+        if not self._is_trim_due(address):
+            return
+        try:
+            self.trim(address)
+        except RedisError:
+            # 읽은 항목은 이미 이 소비자의 PEL에 들어가 있어, 여기서 던지면 claim_idle이 지날 때까지 아무도 처리하지 못한다.
+            # 길이 관리는 부가 작업이므로 권한 오류(ACL)든 연결 오류든 로그만 남기고 읽은 항목을 돌려준다.
+            logger.warning(
+                "failed to trim stream %s", self._key(address), exc_info=True
+            )
+
+    def _is_trim_due(self, address: str) -> bool:
+        with self._trim_lock:
+            now = time.monotonic()
+            last = self._trimmed_at.get(address, -math.inf)
+            if now - last < self.TRIM_INTERVAL.total_seconds():
+                return False
+            self._trimmed_at[address] = now
+            return True
 
     def _next_scan_start(self, scan_key: tuple[str, str, int], interval: float) -> str:
         """이어 훑던 위치, 새로 훑을 때가 됐으면 ``"-"``, 아니면 빈 문자열을 돌려준다."""
