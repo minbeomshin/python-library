@@ -1,7 +1,7 @@
 # messaging
 
 여러 프로세스와 서버가 메시지로 통신하기 위한 코어 패키지.
-지금은 메시지 형식(봉투, 코덱), 전송 계약(`ITransport`), 테스트용 메모리 구현, Redis Streams 구현이 들어 있다. 런타임(핸들러 디스패치, 요청·응답)은 이후에 추가한다.
+지금은 메시지 형식(봉투, 코덱), 전송 계약(`ITransport`), 테스트용 메모리 구현, Redis Streams 구현, TTL이 있는 상태 저장소(`IStateStore`)가 들어 있다. 런타임(핸들러 디스패치, 요청·응답)은 이후에 추가한다.
 
 선택 설치 항목이다. 쓰려면 `python-library[messaging]`으로 설치한다(pydantic과 redis-py가 함께 설치된다).
 
@@ -28,6 +28,12 @@ transport/
   └── RedisStreamClient           # redis-py 어댑터. 여러 전송이 하나를 함께 쓴다. 소유자·전달 횟수를 확인하고 바꾸는 동작은 Lua 스크립트 하나로 실행한다
   StreamEntry (frozen dataclass)  # IStreamClient가 가져온 항목 한 건
   Delivery (frozen dataclass)     # 받은 메시지 한 건 (봉투, 받은 필드 그대로(읽기 전용), ack 정보). pickle할 수 있다
+
+store/
+  IStateStore (ABC)               # put · put_if_absent · get · delete · scan. TTL이 있는 짧은 상태
+  ├── InMemoryStateStore          # 테스트용. 스레드 안전, 가짜 시계로 만료를 확인한다
+  └── RedisStateStore             # redis-py 어댑터 (SET PX · SET NX PX · GET · DEL · SCAN MATCH + MGET)
+  StateTtl                        # TTL 규칙 (0 이하 거부, 밀리초 올림)
 ```
 
 백엔드는 `transport/<백엔드>/` 아래에 `IStreamClient` 구현과 `ITransportInfoFactory` 구현 한 쌍으로 둔다. 백엔드를 바꿀 때는 진입점에서 부품 팩토리만 바꾸고, 계약 규칙은 `StreamTransport`를 그대로 쓴다.
@@ -181,6 +187,59 @@ client.close()
 $ docker run -d --rm -p 6379:6379 redis:6.2-alpine
 $ REDIS_URL=redis://localhost:6379/0 uv run pytest tests/test_messaging
 ```
+
+---
+
+## 상태 저장소
+
+중복 제거 기록, 오케스트레이터 흐름 상태, 멤버십 하트비트, 포트 예약처럼 TTL이 있는 짧은 상태를 두는 곳이다. 전송과 따로 둔다. 제품 코드는 `IStateStore`만 받고 redis 클라이언트를 직접 쓰지 않으므로, 테스트에서는 `InMemoryStateStore`로 바꾼다.
+
+```python
+from datetime import timedelta
+
+from python_library.messaging.store import RedisStateStore
+
+store = RedisStateStore.from_url("redis://localhost:6379/0", key_prefix="myapp:")
+if store.put_if_absent(f"seen:{envelope.id}", b"1", timedelta(hours=1)):
+    ...  # 처음 받은 메시지
+store.put("heartbeat:normalizer/host-b/0", b"alive", timedelta(seconds=15))
+members = store.scan("heartbeat:")  # {"heartbeat:normalizer/host-b/0": b"alive"}
+store.close()
+```
+
+### 계약
+
+`tests/test_messaging/test_state_store_contract.py`가 두 구현에서 같은 동작을 확인한다.
+
+- 값은 `bytes`이고 모든 키에 TTL이 있다. TTL이 지난 키는 `get`과 `scan`에서 보이지 않는다.
+- `ttl`이 0 이하면 `ValueError`를 던진다. 밀리초 단위로 올림하므로 키는 `ttl`보다 일찍 사라지지 않는다.
+- `put`은 값과 TTL을 모두 바꾼다.
+- `put_if_absent`는 살아 있는 키가 있으면 값과 TTL을 바꾸지 않고 `False`를 돌려준다. 키가 없거나 만료됐으면 쓰고 `True`를 돌려준다.
+- `delete`는 없는 키여도 오류가 나지 않는다.
+- `scan(prefix)`는 `prefix`로 시작하는 살아 있는 키와 값을 `dict`로 돌려준다. `prefix`는 문자열 그대로 비교한다(glob 특수문자도 그대로).
+- `scan`은 한순간의 스냅숏이 아니다. 훑는 사이에 만료되거나 추가된 키는 빠지거나 들어갈 수 있다.
+- 값이 내 것일 때만 지우는 동작(compare-and-delete)은 아직 없다. 필요해지는 런타임 단계에서 추가한다.
+
+### Redis 구현
+
+| 계약 | Redis에서 하는 일 |
+|---|---|
+| 키 | `key_prefix` + 키. `scan`이 돌려주는 키에는 `key_prefix`가 없다 |
+| `put` | `SET key value PX <ms>` |
+| `put_if_absent` | `SET key value NX PX <ms>` |
+| `get`, `delete` | `GET`, `DEL` |
+| `scan` | `SCAN ... MATCH <prefix>* COUNT 1000`으로 키를 찾고 찾은 키마다 `MGET`으로 값을 읽는다. `key_prefix`와 `prefix`를 클라이언트의 `encoding`으로 인코딩한 뒤 glob 특수문자 바이트(`*`, `?`, `[`, `]`, `\`)를 이스케이프한다. 여러 바이트 인코딩(shift_jis 등)에서 문자의 뒷 바이트가 특수문자와 같아도 그대로 비교된다. `SCAN`과 `MGET` 사이에 사라진 키는 빼고 돌려준다. 키는 클라이언트의 `encoding`과 `encoding_errors`(쓸 때와 같은 설정)로 되돌린다. 되돌린 키를 다시 인코딩해 같은 바이트가 되지 않는 키(같은 접두사 아래 다른 프로그램이 쓴 바이너리 키 등)는 건너뛰고, 되돌린 문자열이 `key_prefix` + `prefix`로 시작하는 키만 돌려준다 |
+
+- `RedisStateStore(redis)`로 직접 만든 redis-py 클라이언트를 넘겨도 된다. 이때 클라이언트는 `decode_responses=False`(기본값)여야 하고, 아니면 `ValueError`를 던진다. `from_url`은 URL 쿼리와 인자에 무엇이 있든 `decode_responses`를 `False`로 맞춘다. `unix:///경로` 소켓 URL도 받는다.
+- `close()`는 `from_url`로 만든 클라이언트만 닫는다. 직접 넘긴 클라이언트는 만든 쪽이 닫는다.
+- `SCAN`은 `MATCH`와 상관없이 키 공간 전체를 훑는다. 같은 DB에 키가 많으면 `scan` 한 번이 그만큼 오래 걸리므로 자주 부르는 용도에는 쓰지 않는다.
+- Redis 6.2·Valkey 7.2 이상, 단일 서버에서 동작한다. 클러스터에서는 `SCAN`이 노드 하나만 훑으므로 지원하지 않는다.
+
+### 테스트
+
+`REDIS_URL`을 주면 계약 테스트와 Redis 구현별 테스트(`test_redis_state_store.py`: `key_prefix` 분리, `from_url`의 응답 형식, `decode_responses` 거부, 키 인코딩과 디코딩되지 않는 키 건너뛰기, 여러 바이트 인코딩의 glob 이스케이프)가 Redis에서도 돈다. 없으면 skip한다. 메모리 하네스는 가짜 시계로 TTL을 넘기고, Redis 하네스는 짧은 TTL(300ms)을 두고 실제로 기다린다.
+
+새 구현을 추가하면 `tests/test_messaging/conftest.py`의 `state_store_harness` 픽스처 params에 준비 코드를 넣어 `StateStoreHarness`(`store`, 만료 확인용 `short_ttl`, TTL을 지나게 하는 `pass_ttl`, 남은 데이터를 지우는 `close`)를 채운다.
 
 ---
 
