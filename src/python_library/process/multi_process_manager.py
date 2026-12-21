@@ -1,19 +1,17 @@
+from collections.abc import MutableMapping
 from multiprocessing import Manager
 from queue import Queue
-from typing import Generic, List, MutableMapping, Optional, TypeVar
 
 from python_library.process.queue_process import IQueueProcess, get_or_none
 from python_library.thread.thread import abThread
 
-T = TypeVar("T")
 
-
-class MultiProcessManager(abThread, Generic[T]):
+class MultiProcessManager[T](abThread):
     def __init__(self) -> None:
         super().__init__()
         self._manager = Manager()
 
-        self._process_list: List[IQueueProcess[T]] = list()
+        self._process_list: list[IQueueProcess[T]] = list()
 
         self._shared_job_queue: Queue = self._manager.Queue()
         self._shared_queue: MutableMapping[str, Queue] = self._manager.dict()
@@ -37,7 +35,7 @@ class MultiProcessManager(abThread, Generic[T]):
     def push_shared_job_queue(self, item: T) -> None:
         self._shared_job_queue.put(item)
 
-    def pop_shared_job_queue(self, timeout: float = 0) -> Optional[T]:
+    def pop_shared_job_queue(self, timeout: float = 0) -> T | None:
         return get_or_none(self._shared_job_queue, timeout)
 
     def size_shared_job_queue(self) -> int:
@@ -48,7 +46,7 @@ class MultiProcessManager(abThread, Generic[T]):
     def push_shared_queue(self, process_name: str, item: T) -> None:
         self._shared_queue[process_name].put(item)
 
-    def pop_shared_queue(self, process_name: str, timeout: float = 0) -> Optional[T]:
+    def pop_shared_queue(self, process_name: str, timeout: float = 0) -> T | None:
         return get_or_none(self._shared_queue[process_name], timeout)
 
     def size_shared_queue(self, process_name: str) -> int:

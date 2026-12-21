@@ -1,19 +1,15 @@
-from typing import Dict, Generic, List, Optional, TypeVar
-
 from python_library.job_queue.job_queue import IJobQueue, JobQueue
 from python_library.thread.queue_thread import IQueueThread, QueueThread
 
-T = TypeVar("T")
 
-
-class MultiThreadManager(QueueThread[T], Generic[T]):
-    def __init__(self, name: Optional[str] = None) -> None:
+class MultiThreadManager[T](QueueThread[T]):
+    def __init__(self, name: str | None = None) -> None:
         super().__init__(name=name)
 
-        self._threads: List[IQueueThread[T]] = list()
+        self._threads: list[IQueueThread[T]] = list()
 
         self._shared_job_queue: IJobQueue[T] = JobQueue[T]()
-        self._shared_queue: Dict[str, IJobQueue[T]] = dict()
+        self._shared_queue: dict[str, IJobQueue[T]] = dict()
 
         self._allocate_shared_queue()
 

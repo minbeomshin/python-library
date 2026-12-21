@@ -57,7 +57,7 @@ class ParseData(Func1[str, dict]):
 ## 설계 의도
 
 Python의 `Callable` 타입 힌트는 파라미터 타입을 구체적으로 표현하기 어렵다.
-`Action`/`Func` 계열은 Generic을 통해 파라미터 수와 타입을 명시적으로 표현한다.
+`Action`/`Func` 계열은 제네릭 타입 매개변수로 파라미터 수와 타입을 명시적으로 표현한다.
 콜백을 주입받는 곳에서 타입 힌트를 명확하게 할 수 있고, Pyright가 타입 오류를 잡아준다.
 
 ---

@@ -1,12 +1,11 @@
 from abc import ABC, abstractmethod
-from threading import Thread, Event
-from typing import Optional
+from threading import Event, Thread
+from typing import ClassVar
 
 from python_library.utils.class_name_generator import ClassNameGenerator
 
 
 class IThread(ABC):
-
     @property
     @abstractmethod
     def name(self) -> str: ...
@@ -31,9 +30,9 @@ class IThread(ABC):
 
 
 class abThread(Thread, IThread):
-    _name_gen = ClassNameGenerator()
+    _name_gen: ClassVar[ClassNameGenerator] = ClassNameGenerator()
 
-    def __init__(self, name: Optional[str] = None) -> None:
+    def __init__(self, name: str | None = None) -> None:
         name = self._name_gen(self, name)
         super().__init__(name=name)
         self.event = Event()

@@ -1,4 +1,5 @@
-from typing import Dict, List, KeysView, ValuesView, ItemsView, Iterator, Any
+from collections.abc import ItemsView, Iterator, KeysView, ValuesView
+from typing import Any
 
 from python_library.category.category_action import CategoryAction
 from python_library.category.category_component import ICategoryComponent
@@ -7,7 +8,7 @@ from python_library.category.category_component import ICategoryComponent
 class CategoryGroup(ICategoryComponent):
     def __init__(self) -> None:
         super().__init__()
-        self._children: Dict[str, ICategoryComponent] = dict()
+        self._children: dict[str, ICategoryComponent] = dict()
 
     def push(self, name: str, component: ICategoryComponent) -> None:
         self._children[name] = component
@@ -19,7 +20,7 @@ class CategoryGroup(ICategoryComponent):
         for action in self.get_all_actions():
             action.invoke(*args, **kwargs)
 
-    def get_all_actions(self) -> List[CategoryAction]:
+    def get_all_actions(self) -> list[CategoryAction]:
         result: list[CategoryAction] = []
         for child in self._children.values():
             result.extend(child.get_all_actions())
@@ -52,7 +53,7 @@ class CategoryGroup(ICategoryComponent):
         return self._children.items()
 
     # 필요하면 children 원본 dict 반환 (읽기용으로만 쓰는 걸 추천)
-    def to_dict(self) -> Dict[str, ICategoryComponent]:
+    def to_dict(self) -> dict[str, ICategoryComponent]:
         return dict(self._children)
 
     def __repr__(self) -> str:

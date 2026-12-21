@@ -1,6 +1,5 @@
 import threading
 import time
-from typing import List, Optional
 
 from python_library.job_queue.job_queue import JobQueue
 from python_library.thread.multi_thread_manager import MultiThreadManager
@@ -9,7 +8,7 @@ from python_library.thread.queue_thread import QueueThread
 
 def test_waiting_pop_wakes_on_append():
     queue: JobQueue[str] = JobQueue()
-    result: List[Optional[str]] = []
+    result: list[str | None] = []
     thread = threading.Thread(target=lambda: result.append(queue.pop(timeout=5)))
     thread.start()
 

@@ -1,5 +1,9 @@
-from python_library.security.password.argon2id_crypto.argon2id_crypto import Argon2idCrypto
-from python_library.security.password.password_crypto_factory import IPasswordCryptoFactory
+from python_library.security.password.argon2id_crypto.argon2id_crypto import (
+    Argon2idCrypto,
+)
+from python_library.security.password.password_crypto_factory import (
+    IPasswordCryptoFactory,
+)
 from python_library.security.password.password_crypto_info_factory import (
     IPasswordCryptoInfoFactory,
 )

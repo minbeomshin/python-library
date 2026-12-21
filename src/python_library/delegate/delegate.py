@@ -1,18 +1,8 @@
 from abc import ABC, abstractmethod
-from typing import TypeVar, Generic
 
 
 class IDelegate(ABC):
     pass
-
-
-T1 = TypeVar("T1")
-T2 = TypeVar("T2")
-T3 = TypeVar("T3")
-T4 = TypeVar("T4")
-T5 = TypeVar("T5")
-T6 = TypeVar("T6")
-R = TypeVar("R")
 
 
 class Action(IDelegate):
@@ -21,79 +11,79 @@ class Action(IDelegate):
         pass
 
 
-class Action1(IDelegate, Generic[T1]):
+class Action1[T1](IDelegate):
     @abstractmethod
     def invoke(self, t1: T1) -> None:
         pass
 
 
-class Action2(IDelegate, Generic[T1, T2]):
+class Action2[T1, T2](IDelegate):
     @abstractmethod
     def invoke(self, t1: T1, t2: T2) -> None:
         pass
 
 
-class Action3(IDelegate, Generic[T1, T2, T3]):
+class Action3[T1, T2, T3](IDelegate):
     @abstractmethod
     def invoke(self, t1: T1, t2: T2, t3: T3) -> None:
         pass
 
 
-class Action4(IDelegate, Generic[T1, T2, T3, T4]):
+class Action4[T1, T2, T3, T4](IDelegate):
     @abstractmethod
     def invoke(self, t1: T1, t2: T2, t3: T3, t4: T4) -> None:
         pass
 
 
-class Action5(IDelegate, Generic[T1, T2, T3, T4, T5]):
+class Action5[T1, T2, T3, T4, T5](IDelegate):
     @abstractmethod
     def invoke(self, t1: T1, t2: T2, t3: T3, t4: T4, t5: T5) -> None:
         pass
 
 
-class Action6(IDelegate, Generic[T1, T2, T3, T4, T5, T6]):
+class Action6[T1, T2, T3, T4, T5, T6](IDelegate):
     @abstractmethod
     def invoke(self, t1: T1, t2: T2, t3: T3, t4: T4, t5: T5, t6: T6) -> None:
         pass
 
 
-class Func(IDelegate, Generic[R]):
+class Func[R](IDelegate):
     @abstractmethod
     def invoke(self) -> R:
         pass
 
 
-class Func1(IDelegate, Generic[T1, R]):
+class Func1[T1, R](IDelegate):
     @abstractmethod
     def invoke(self, t1: T1) -> R:
         pass
 
 
-class Func2(IDelegate, Generic[T1, T2, R]):
+class Func2[T1, T2, R](IDelegate):
     @abstractmethod
     def invoke(self, t1: T1, t2: T2) -> R:
         pass
 
 
-class Func3(IDelegate, Generic[T1, T2, T3, R]):
+class Func3[T1, T2, T3, R](IDelegate):
     @abstractmethod
     def invoke(self, t1: T1, t2: T2, t3: T3) -> R:
         pass
 
 
-class Func4(IDelegate, Generic[T1, T2, T3, T4, R]):
+class Func4[T1, T2, T3, T4, R](IDelegate):
     @abstractmethod
-    def invoke(self, t1: T1, t2: T2, t3: T3, t4, T4) -> R:
+    def invoke(self, t1: T1, t2: T2, t3: T3, t4: T4) -> R:
         pass
 
 
-class Func5(IDelegate, Generic[T1, T2, T3, T4, T5, R]):
+class Func5[T1, T2, T3, T4, T5, R](IDelegate):
     @abstractmethod
-    def invoke(self, t1: T1, t2: T2, t3: T3, t4, T4, t5: T5) -> R:
+    def invoke(self, t1: T1, t2: T2, t3: T3, t4: T4, t5: T5) -> R:
         pass
 
 
-class Func6(IDelegate, Generic[T1, T2, T3, T4, T5, T6, R]):
+class Func6[T1, T2, T3, T4, T5, T6, R](IDelegate):
     @abstractmethod
-    def invoke(self, t1: T1, t2: T2, t3: T3, t4, T4, t5: T5, t6: T6) -> R:
+    def invoke(self, t1: T1, t2: T2, t3: T3, t4: T4, t5: T5, t6: T6) -> R:
         pass

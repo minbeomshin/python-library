@@ -1,18 +1,15 @@
-from abc import abstractmethod
+from abc import ABC, abstractmethod
 from collections import deque
 from threading import Condition, Lock
-from typing import Deque, Generic, Optional, TypeVar
-
-T = TypeVar("T")
 
 
-class IJobQueue(Generic[T]):
+class IJobQueue[T](ABC):
     @abstractmethod
     def append(self, item: T) -> None:
         pass
 
     @abstractmethod
-    def pop(self, timeout: float = 0) -> Optional[T]:
+    def pop(self, timeout: float = 0) -> T | None:
         pass
 
     @abstractmethod
@@ -28,9 +25,9 @@ class IJobQueue(Generic[T]):
         pass
 
 
-class JobQueue(IJobQueue[T], Generic[T]):
+class JobQueue[T](IJobQueue[T]):
     def __init__(self) -> None:
-        self._job_queue: Deque[T] = deque()
+        self._job_queue: deque[T] = deque()
         self._lock = Lock()
         self._not_empty = Condition(self._lock)
 
@@ -39,7 +36,7 @@ class JobQueue(IJobQueue[T], Generic[T]):
             self._job_queue.append(item)
             self._not_empty.notify()
 
-    def pop(self, timeout: float = 0) -> Optional[T]:
+    def pop(self, timeout: float = 0) -> T | None:
         with self._not_empty:
             if not self._not_empty.wait_for(lambda: len(self._job_queue) > 0, timeout):
                 return None

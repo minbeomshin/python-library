@@ -1,6 +1,5 @@
 import os
 from collections.abc import Iterator
-from typing import List, Tuple
 
 import pytest
 
@@ -9,7 +8,7 @@ from python_library.process.queue_process import QueueProcessing
 
 WORKER_COUNT = 2
 
-Reply = Tuple[str, int, int]
+Reply = tuple[str, int, int]
 
 
 class DoublingWorker(QueueProcessing):
@@ -27,7 +26,7 @@ class DoublingWorker(QueueProcessing):
         self.push_shared_queue(self._reply_to, (self.name, item * 2, os.getpid()))
 
 
-Started = Tuple[MultiProcessManager, List[DoublingWorker]]
+Started = tuple[MultiProcessManager, list[DoublingWorker]]
 
 
 @pytest.fixture
@@ -49,8 +48,8 @@ def started(forkserver: None) -> Iterator[Started]:
         pytest.fail(f"workers did not stop cleanly within 10s: exitcodes={exitcodes}")
 
 
-def _collect(manager: MultiProcessManager, count: int) -> List[Reply]:
-    replies: List[Reply] = []
+def _collect(manager: MultiProcessManager, count: int) -> list[Reply]:
+    replies: list[Reply] = []
     for _ in range(count):
         reply = manager.pop_shared_queue(manager.name, timeout=10)
         assert reply is not None

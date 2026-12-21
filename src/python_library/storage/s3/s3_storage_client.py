@@ -1,28 +1,28 @@
-import boto3
-from typing import List, Tuple, Optional, Any
 import urllib.parse
+from typing import Any, ClassVar
 
+import boto3
 from boto3.s3.transfer import TransferConfig
 from botocore.client import BaseClient
 from botocore.config import Config
 from botocore.exceptions import ClientError
 
-from python_library.storage.storage_file import StorageFile
 from python_library.storage.storage_client import IStorageClient
-from python_library.storage.upload_options import UploadOptions, E_CHECKSUM_ALGORITHM
+from python_library.storage.storage_file import StorageFile
+from python_library.storage.upload_options import E_CHECKSUM_ALGORITHM, UploadOptions
 
 
 class S3StorageClient(IStorageClient):
-    SERVICE_NAME = "s3"
-    SCHEME = "s3://"
+    SERVICE_NAME: ClassVar[str] = "s3"
+    SCHEME: ClassVar[str] = "s3://"
 
     def __init__(
         self,
-        access_key: Optional[str] = None,
-        secret_key: Optional[str] = None,
-        session_token: Optional[str] = None,
+        access_key: str | None = None,
+        secret_key: str | None = None,
+        session_token: str | None = None,
     ) -> None:
-        self._client: Optional[BaseClient] = None
+        self._client: BaseClient | None = None
         self._access_key = access_key
         self._secret_key = secret_key
         self._session_token = session_token
@@ -108,8 +108,8 @@ class S3StorageClient(IStorageClient):
             raise e
         pass
 
-    def get_file_list(self, path: str) -> List[StorageFile]:
-        files: List[StorageFile] = list()
+    def get_file_list(self, path: str) -> list[StorageFile]:
+        files: list[StorageFile] = list()
 
         try:
             bucket, key = self._parse_s3_path(path)
@@ -220,7 +220,7 @@ class S3StorageClient(IStorageClient):
         trimmed = path.lstrip("/")  # "bucket/key..."
         return f"{scheme}{trimmed}"
 
-    def _parse_s3_path(self, path: str) -> Tuple[str, str]:
+    def _parse_s3_path(self, path: str) -> tuple[str, str]:
         """
         /bucket/key 형태의 path에서 bucket, key를 분리.
         예:

@@ -4,7 +4,7 @@ from typing import Any, ClassVar, Self, cast
 
 class Singleton:
     __lock: ClassVar[threading.RLock] = threading.RLock()
-    __instance: ClassVar["Singleton | None"] = None
+    __instance: ClassVar[Singleton | None] = None
 
     def __init_subclass__(cls, **kwargs: Any) -> None:
         super().__init_subclass__(**kwargs)

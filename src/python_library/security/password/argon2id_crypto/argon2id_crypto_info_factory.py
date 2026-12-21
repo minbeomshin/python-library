@@ -4,7 +4,9 @@ from python_library.security.password.argon2id_crypto.argon2id_crypto_hasher imp
 from python_library.security.password.argon2id_crypto.argon2id_crypto_policy import (
     Argon2idCryptoPolicy,
 )
-from python_library.security.password.password_crypto_hasher import IPasswordCryptoHasher
+from python_library.security.password.password_crypto_hasher import (
+    IPasswordCryptoHasher,
+)
 from python_library.security.password.password_crypto_info_factory import (
     IPasswordCryptoInfoFactory,
 )

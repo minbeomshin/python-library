@@ -1,5 +1,3 @@
-from typing import Optional, List
-
 from python_library.db.db import IDB
 from python_library.db.db_client import IDBClient
 from python_library.db.db_row import IDBRow
@@ -8,7 +6,7 @@ from python_library.db.db_row import IDBRow
 class PostgresqlDB(IDB):
     def __init__(self):
         super().__init__()
-        self._db_client: Optional[IDBClient] = None
+        self._db_client: IDBClient | None = None
 
     def connect(self) -> None:
         self._db_client.connect()
@@ -18,7 +16,7 @@ class PostgresqlDB(IDB):
         self._db_client.disconnect()
         pass
 
-    def execute_query(self, sql: str, params: tuple | None = None) -> List[IDBRow]:
+    def execute_query(self, sql: str, params: tuple | None = None) -> list[IDBRow]:
         return self._db_client.execute_query(sql, params)
 
     def execute_update(self, sql: str, params: tuple | None = None) -> None:
