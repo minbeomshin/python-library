@@ -5,7 +5,7 @@ from datetime import timedelta
 
 import pytest
 
-from python_library.messaging.protocol import Address, E_MESSAGE_KIND, StreamCodec
+from python_library.messaging.protocol import E_MESSAGE_KIND, Address, StreamCodec
 
 ADDRESS = Address.command("greeter")
 GROUP = "greeter"

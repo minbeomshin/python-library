@@ -1,13 +1,10 @@
 from abc import abstractmethod
-from typing import Dict, Generic, Optional, TypeVar
 
 from python_library.job_queue.job_queue import IJobQueue, JobQueue
 from python_library.thread.thread import IThread, abThread
 
-T = TypeVar("T")
 
-
-class IQueueThread(IThread, Generic[T]):
+class IQueueThread[T](IThread):
     @abstractmethod
     def set_shared_job_queue(self, shared_job_queue: IJobQueue[T]) -> None: ...
 
@@ -15,29 +12,29 @@ class IQueueThread(IThread, Generic[T]):
     def push_shared_job_queue(self, item: T) -> None: ...
 
     @abstractmethod
-    def pop_shared_job_queue(self, timeout: float = 0) -> Optional[T]: ...
+    def pop_shared_job_queue(self, timeout: float = 0) -> T | None: ...
 
     @abstractmethod
     def size_shared_job_queue(self) -> int: ...
 
     @abstractmethod
-    def set_shared_queue(self, shared_queue: Dict[str, IJobQueue[T]]) -> None: ...
+    def set_shared_queue(self, shared_queue: dict[str, IJobQueue[T]]) -> None: ...
 
     @abstractmethod
     def push_shared_queue(self, name: str, item: T) -> None: ...
 
     @abstractmethod
-    def pop_shared_queue(self, name: str, timeout: float = 0) -> Optional[T]: ...
+    def pop_shared_queue(self, name: str, timeout: float = 0) -> T | None: ...
 
     @abstractmethod
     def size_shared_queue(self, name: str) -> int: ...
 
 
-class QueueThread(abThread, IQueueThread[T], Generic[T]):
-    def __init__(self, name: Optional[str] = None) -> None:
+class QueueThread[T](abThread, IQueueThread[T]):
+    def __init__(self, name: str | None = None) -> None:
         super().__init__(name=name)
-        self._shared_job_queue: Optional[IJobQueue[T]] = None
-        self._shared_queue: Optional[Dict[str, IJobQueue[T]]] = None
+        self._shared_job_queue: IJobQueue[T] | None = None
+        self._shared_queue: dict[str, IJobQueue[T]] | None = None
 
     def _allocate_shared_queue(self) -> None:
         self._shared_queue.setdefault(self.name, JobQueue[T]())
@@ -50,7 +47,7 @@ class QueueThread(abThread, IQueueThread[T], Generic[T]):
     def push_shared_job_queue(self, item: T) -> None:
         self._shared_job_queue.append(item)
 
-    def pop_shared_job_queue(self, timeout: float = 0) -> Optional[T]:
+    def pop_shared_job_queue(self, timeout: float = 0) -> T | None:
         return self._shared_job_queue.pop(timeout)
 
     def size_shared_job_queue(self) -> int:
@@ -58,14 +55,14 @@ class QueueThread(abThread, IQueueThread[T], Generic[T]):
 
     ##########################################################################
 
-    def set_shared_queue(self, shared_queue: Dict[str, IJobQueue[T]]) -> None:
+    def set_shared_queue(self, shared_queue: dict[str, IJobQueue[T]]) -> None:
         self._shared_queue = shared_queue
         self._allocate_shared_queue()
 
     def push_shared_queue(self, name: str, item: T) -> None:
         self._shared_queue[name].append(item)
 
-    def pop_shared_queue(self, name: str, timeout: float = 0) -> Optional[T]:
+    def pop_shared_queue(self, name: str, timeout: float = 0) -> T | None:
         return self._shared_queue[name].pop(timeout)
 
     def size_shared_queue(self, name: str) -> int:
@@ -76,7 +73,7 @@ class QueueThread(abThread, IQueueThread[T], Generic[T]):
         pass
 
 
-class QueueThreading(QueueThread[T], Generic[T]):
+class QueueThreading[T](QueueThread[T]):
     def run(self) -> None:
         while not self.is_stop():
             try:

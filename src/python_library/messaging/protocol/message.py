@@ -1,5 +1,3 @@
-from typing import TYPE_CHECKING, TypeVar
-
 from pydantic import BaseModel, ConfigDict, SerializeAsAny, field_validator
 
 from python_library.messaging.protocol.envelope import Envelope
@@ -25,14 +23,3 @@ class Message[P: BaseModel](BaseModel):
     # payload 모델은 보통 frozen이 아니라서 pydantic 기본 hash가 실패한다. 같은 메시지는 봉투가 같으므로 봉투 ID로 hash한다.
     def __hash__(self) -> int:
         return hash(self.envelope.id)
-
-
-# 3.1.0에서 모듈 수준으로 공개한 P를 import하던 코드가 깨지지 않도록 남긴다. 이 패키지 안에서는 쓰지 않는다.
-# 실행 중에는 Message 자신의 타입 매개변수를 내보내야 Message[P]가 3.1.0처럼 Message 자체가 된다.
-# 타입 검사기는 그 값을 타입 변수로 보지 못하므로, 타입 검사 때는 같은 조건의 TypeVar로 보이게 한다.
-if TYPE_CHECKING:
-    P = TypeVar("P", bound=BaseModel)
-else:
-    P = Message.__type_params__[0]
-    # PEP 695 타입 매개변수는 모듈이 typing으로 잡혀 pickle이 typing.P를 찾다 실패하므로, 3.1.0처럼 이 모듈에서 찾게 한다.
-    P.__module__ = __name__

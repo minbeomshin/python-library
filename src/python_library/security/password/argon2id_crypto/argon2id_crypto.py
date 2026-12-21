@@ -1,4 +1,6 @@
-from python_library.security.password.password_crypto_hasher import IPasswordCryptoHasher
+from python_library.security.password.password_crypto_hasher import (
+    IPasswordCryptoHasher,
+)
 from python_library.security.password.passwrod_crypto import IPasswordCrypto
 
 

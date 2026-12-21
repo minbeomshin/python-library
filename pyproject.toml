@@ -1,6 +1,6 @@
 [project]
 name = "python-library"
-version = "3.3.0"
+version = "3.4.0"
 description = "python library"
 requires-python = ">=3.14"
 dependencies = [
@@ -30,6 +30,14 @@ dev = [
     "pytest-cov>=7.0.0",
     "ruff>=0.14.6",
 ]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "N", "UP"]
+ignore = ["E501"]  # formatter가 처리
+
+[tool.ruff.lint.pep8-naming]
+# ab~: 추상 클래스 접두사, E_~: enum 접두사(공개 이름이라 바꾸지 않음) — 없으면 N801
+ignore-names = ["ab*", "E_*"]
 
 [tool.pyright]
 typeCheckingMode = "basic"

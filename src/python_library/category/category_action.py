@@ -1,11 +1,10 @@
-from typing import Callable, Generic, Self, TypeVar, ParamSpec
+from collections.abc import Callable
+from typing import Self
+
 from python_library.category.category_component import ICategoryComponent
 
-P = ParamSpec("P")
-R = TypeVar("R")
 
-
-class CategoryAction(ICategoryComponent, Generic[P, R]):
+class CategoryAction[**P, R](ICategoryComponent):
     def __init__(self, action: Callable[P, R]) -> None:
         super().__init__()
         self.action: Callable[P, R] = action

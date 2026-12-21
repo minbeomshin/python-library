@@ -5,7 +5,9 @@ import pytest
 # psycopg는 postgres extra라 설치되지 않았으면 수집 오류 대신 skip한다
 pytest.importorskip("psycopg")
 
-from python_library.db.postgresql.postgresql_db_factory import PostgresqlDBFactory  # noqa: E402
+from python_library.db.postgresql.postgresql_db_factory import (
+    PostgresqlDBFactory,  # noqa: E402
+)
 from python_library.db.postgresql.postgresql_db_info_factory import (  # noqa: E402
     PostgresqlDBInfoFactory,
 )

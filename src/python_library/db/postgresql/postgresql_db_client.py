@@ -1,8 +1,10 @@
-from typing import Optional, List, cast, Callable, Any
-from psycopg import connect, Connection
+from collections.abc import Callable
+from typing import Any, cast
+
+from psycopg import Connection, connect
 
 from python_library.db.db_client import IDBClient
-from python_library.db.db_row import IDBRow, DBRow
+from python_library.db.db_row import DBRow, IDBRow
 
 
 class PostgresqlDBClient(IDBClient):
@@ -12,7 +14,7 @@ class PostgresqlDBClient(IDBClient):
         self._user_name = user_name
         self._password = password
 
-        self._conn: Optional[Connection] = None
+        self._conn: Connection | None = None
 
     def connect(self) -> None:
         self._conn = connect(self._url, user=self._user_name, password=self._password)
@@ -23,8 +25,8 @@ class PostgresqlDBClient(IDBClient):
         self._conn = None
         pass
 
-    def execute_query(self, sql: str, params: tuple | None = None) -> List[IDBRow]:
-        db_rows: List[IDBRow] = list()
+    def execute_query(self, sql: str, params: tuple | None = None) -> list[IDBRow]:
+        db_rows: list[IDBRow] = list()
 
         try:
             with self._conn.cursor() as cursor:

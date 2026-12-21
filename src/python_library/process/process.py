@@ -1,11 +1,11 @@
-from multiprocessing import Process, Event
 from abc import ABC, abstractmethod
+from multiprocessing import Event, Process
+from typing import ClassVar
 
 from python_library.utils.class_name_generator import ClassNameGenerator
 
 
 class IProcess(ABC):
-
     @property
     @abstractmethod
     def name(self) -> str: ...
@@ -40,7 +40,7 @@ class IProcess(ABC):
 
 
 class abProcess(Process, IProcess):
-    _name_gen = ClassNameGenerator()
+    _name_gen: ClassVar[ClassNameGenerator] = ClassNameGenerator()
 
     def __init__(self, name: str | None = None) -> None:
         name = self._name_gen(self, name)

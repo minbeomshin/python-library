@@ -1,9 +1,8 @@
-from abc import abstractmethod, ABC
+from abc import ABC, abstractmethod
+from collections.abc import Callable
 from datetime import datetime
-from typing import Dict, Any, Type, TypeVar, cast, Callable
+from typing import Any, cast
 from uuid import UUID
-
-T = TypeVar("T")
 
 
 class IDBRow(ABC):
@@ -17,15 +16,15 @@ class IDBRow(ABC):
     def size(self) -> int: ...
 
     @abstractmethod
-    def get_as(self, key: str, typ: Type[T]) -> T: ...
+    def get_as[T](self, key: str, typ: type[T]) -> T: ...
 
     @abstractmethod
-    def get_as_or_none(self, key: str, typ: Type[T]) -> T | None: ...
+    def get_as_or_none[T](self, key: str, typ: type[T]) -> T | None: ...
 
 
 class DBRow(IDBRow):
     def __init__(self):
-        self._row: Dict[str, Any] = dict()
+        self._row: dict[str, Any] = dict()
         pass
 
     def push(self, key: str, value: Any) -> None:
@@ -37,7 +36,7 @@ class DBRow(IDBRow):
     def size(self) -> int:
         return len(self._row)
 
-    def get_as(self, key: str, typ: Type[T]) -> T:
+    def get_as[T](self, key: str, typ: type[T]) -> T:
         v = self._row.get(key)
         if v is None:
             raise KeyError(key)
@@ -59,7 +58,7 @@ class DBRow(IDBRow):
         except Exception as e:
             raise TypeError(f"Cannot cast key={key} value={v!r} to {typ}") from e
 
-    def get_as_or_none(self, key: str, typ: Type[T]) -> T | None:
+    def get_as_or_none[T](self, key: str, typ: type[T]) -> T | None:
         v = self._row.get(key)
         if v is None:
             return None

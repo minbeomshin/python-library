@@ -1,5 +1,4 @@
 from abc import ABC, abstractmethod
-from typing import List
 
 from python_library.db.db_row import IDBRow
 
@@ -14,7 +13,7 @@ class IDBClient(ABC):
         raise NotImplementedError()
 
     @abstractmethod
-    def execute_query(self, sql: str, params: tuple | None = None) -> List[IDBRow]:
+    def execute_query(self, sql: str, params: tuple | None = None) -> list[IDBRow]:
         raise NotImplementedError()
 
     @abstractmethod

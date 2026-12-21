@@ -1,5 +1,4 @@
 import time
-from typing import Dict
 
 from python_library.job_queue.job_queue import IJobQueue, JobQueue
 from python_library.thread.queue_thread import QueueThread
@@ -28,7 +27,7 @@ class IntEchoThread(QueueThread[int]):
 
 
 def _wire(thread: QueueThread) -> None:
-    shared_queue: Dict[str, IJobQueue] = dict()
+    shared_queue: dict[str, IJobQueue] = dict()
     thread.set_shared_queue(shared_queue)
 
 

@@ -1,17 +1,17 @@
 import os
 import shutil
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import List
+from typing import ClassVar
 
-from python_library.storage.storage_file import StorageFile
 from python_library.storage.storage_client import IStorageClient
+from python_library.storage.storage_file import StorageFile
 from python_library.storage.upload_options import UploadOptions
 
 
 class LocalStorageClient(IStorageClient):
-    SERVICE_NAME = "local"
-    SCHEME = "file://"
+    SERVICE_NAME: ClassVar[str] = "local"
+    SCHEME: ClassVar[str] = "file://"
 
     def __init__(self):
         pass
@@ -39,8 +39,8 @@ class LocalStorageClient(IStorageClient):
             dst_parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(src, dst_path)
 
-    def get_file_list(self, path: str) -> List[StorageFile]:
-        files: List[StorageFile] = list()
+    def get_file_list(self, path: str) -> list[StorageFile]:
+        files: list[StorageFile] = list()
 
         prefix = self._resolve(path)
 
@@ -104,5 +104,5 @@ class LocalStorageClient(IStorageClient):
 
     def _to_storage_file(self, abs_path: Path) -> StorageFile:
         std_path = abs_path.as_posix()
-        mtime = datetime.fromtimestamp(abs_path.stat().st_mtime, tz=timezone.utc)
+        mtime = datetime.fromtimestamp(abs_path.stat().st_mtime, tz=UTC)
         return StorageFile(std_path, mtime)

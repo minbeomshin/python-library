@@ -1,5 +1,4 @@
 from abc import ABC, abstractmethod
-from typing import List
 
 from python_library.storage.storage_file import StorageFile
 from python_library.storage.upload_options import UploadOptions
@@ -25,7 +24,7 @@ class IStorageClient(ABC):
         raise NotImplementedError()
 
     @abstractmethod
-    def get_file_list(self, path: str) -> List[StorageFile]:
+    def get_file_list(self, path: str) -> list[StorageFile]:
         raise NotImplementedError()
 
     @abstractmethod

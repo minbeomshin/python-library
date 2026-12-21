@@ -3,7 +3,6 @@ import signal
 import threading
 import time
 from collections.abc import Iterator
-from typing import List, Optional
 
 import pytest
 
@@ -36,7 +35,7 @@ def test_waiting_pop_receives_pushed_item(manager: MultiProcessManager[str]):
     process = IdleProcess()
     manager.append(process)
 
-    result: List[Optional[str]] = []
+    result: list[str | None] = []
     waiter = threading.Thread(
         target=lambda: result.append(process.pop_shared_job_queue(timeout=5))
     )

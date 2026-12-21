@@ -1,12 +1,12 @@
-from typing import Any, List, Optional
+from typing import Any, ClassVar
 
 from python_library.configure.config_utils import ConfigUtils
 from python_library.singleton.singleton import Singleton
 
 
 class AppConfig(Singleton):
-    DELIM_CHAR = "|"
-    CONFIG_PATH: Optional[str] = None
+    DELIM_CHAR: ClassVar[str] = "|"
+    CONFIG_PATH: ClassVar[str | None] = None
 
     def __init__(self):
         self.config = self.__pre_treatment()
@@ -55,5 +55,5 @@ class AppConfig(Singleton):
         elif title1 is not None and title2 is not None:
             return self.get_value(title1, title2)
 
-    def get_value(self, _title1, _title2) -> str | List[str]:
+    def get_value(self, _title1, _title2) -> str | list[str]:
         return self.get_config(_title1)[_title2.lower()]

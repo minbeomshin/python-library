@@ -1,5 +1,3 @@
-from typing import Optional
-
 from python_library.logger.base_conf_logger import BaseConfLogger
 
 
@@ -12,11 +10,11 @@ class AccessLogger(BaseConfLogger):
         path: str,
         status: int,
         latency_ms: int,
-        user_agent: Optional[str] = None,
-        trace_id: Optional[str] = None,
-        query: Optional[str] = None,
-        host: Optional[str] = None,
-        referer: Optional[str] = None,
+        user_agent: str | None = None,
+        trace_id: str | None = None,
+        query: str | None = None,
+        host: str | None = None,
+        referer: str | None = None,
     ) -> None:
         ctx = {
             k: v

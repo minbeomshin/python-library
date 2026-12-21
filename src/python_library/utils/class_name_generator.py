@@ -1,9 +1,6 @@
-from typing import Dict
-
-
 class ClassNameGenerator:
     def __init__(self):
-        self._seq_map: Dict[str, int] = dict()  # 클래스별 시퀀스 저장
+        self._seq_map: dict[str, int] = dict()  # 클래스별 시퀀스 저장
 
     def __call__(self, owner: object, name: str | None = None) -> str:
         if name is not None:

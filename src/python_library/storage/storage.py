@@ -1,5 +1,4 @@
-from abc import abstractmethod, ABC
-from typing import List
+from abc import ABC, abstractmethod
 
 from python_library.storage.storage_client import IStorageClient
 from python_library.storage.storage_file import StorageFile
@@ -34,7 +33,7 @@ class IStorage(ABC):
         raise NotImplementedError()
 
     @abstractmethod
-    def get_file_list(self, path: str) -> List[StorageFile]:
+    def get_file_list(self, path: str) -> list[StorageFile]:
         raise NotImplementedError()
 
     @abstractmethod

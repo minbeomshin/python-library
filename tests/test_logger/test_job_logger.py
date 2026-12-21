@@ -6,7 +6,9 @@ from python_library.logger.job_logger import JobLogger, JobStatus
 def test_job_logger_basic(capsys):
     logger = JobLogger(service="etl-pipeline", job_run_id="jr_test_001")
 
-    logger.info("데이터 로드 완료", step="extract", status=JobStatus.DONE, row_count=1000)
+    logger.info(
+        "데이터 로드 완료", step="extract", status=JobStatus.DONE, row_count=1000
+    )
 
     captured = capsys.readouterr()
     print(captured.out)

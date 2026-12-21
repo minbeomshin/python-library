@@ -1,7 +1,5 @@
-from __future__ import annotations
-
 from abc import abstractmethod
-from typing import List, TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from python_library.category.category_action import CategoryAction
@@ -17,7 +15,7 @@ class ICategoryComponent:
         raise NotImplementedError
 
     @abstractmethod
-    def get_all_actions(self) -> List[CategoryAction]:
+    def get_all_actions(self) -> list[CategoryAction]:
         raise NotImplementedError
 
     def __getitem__(self, name: str) -> ICategoryComponent:
