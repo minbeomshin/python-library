@@ -5,6 +5,13 @@ from python_library.messaging.transport.in_memory.in_memory_stream_client import
 from python_library.messaging.transport.in_memory.in_memory_transport_info_factory import (
     InMemoryTransportInfoFactory,
 )
+from python_library.messaging.transport.local.local_bus_server import LocalBusServer
+from python_library.messaging.transport.local.local_stream_client import (
+    LocalStreamClient,
+)
+from python_library.messaging.transport.local.local_transport_info_factory import (
+    LocalTransportInfoFactory,
+)
 from python_library.messaging.transport.redis_stream.redis_stream_client import (
     RedisStreamClient,
 )
@@ -27,6 +34,9 @@ __all__ = [
     "ITransportInfoFactory",
     "InMemoryStreamClient",
     "InMemoryTransportInfoFactory",
+    "LocalBusServer",
+    "LocalStreamClient",
+    "LocalTransportInfoFactory",
     "RedisStreamClient",
     "RedisStreamTransportInfoFactory",
     "StreamEntry",

@@ -1,7 +1,7 @@
 # messaging
 
 여러 프로세스와 서버가 메시지로 통신하기 위한 코어 패키지.
-지금은 메시지 형식(봉투, 코덱), 전송 계약(`ITransport`), 테스트용 메모리 구현, Redis Streams 구현, TTL이 있는 상태 저장소(`IStateStore`)가 들어 있다. 런타임(핸들러 디스패치, 요청·응답)은 이후에 추가한다.
+지금은 메시지 형식(봉투, 코덱), 전송 계약(`ITransport`), 테스트용 메모리 구현, 같은 서버 안의 프로세스끼리 쓰는 LOCAL 버스, 서버 간에 쓰는 Redis Streams 구현, TTL이 있는 상태 저장소(`IStateStore`)가 들어 있다. 런타임(핸들러 디스패치, 요청·응답)은 이후에 추가한다.
 
 선택 설치 항목이다. 쓰려면 `python-library[messaging]`으로 설치한다(pydantic과 redis-py가 함께 설치된다).
 
@@ -22,10 +22,13 @@ transport/
   └── StreamTransport             # 전송 계약의 규칙(DLQ, attempt, 재시작 복구 커서)을 지키고 브로커 명령은 IStreamClient에 맡긴다
   ITransportInfoFactory (ABC)     # 백엔드 하나의 부품 묶음을 만든다 (Abstract Factory)
   ├── InMemoryTransportInfoFactory
+  ├── LocalTransportInfoFactory   # LOCAL 버스 서버의 주소와 authkey만 들어 자식 프로세스로 넘길 수 있다
   └── RedisStreamTransportInfoFactory
   IStreamClient (ABC)             # 브로커 명령만 담는다
-  ├── InMemoryStreamClient        # 테스트용 메모리 버스. 여러 전송이 하나를 함께 쓴다(ack한 항목도 지우지 않음)
+  ├── InMemoryStreamClient        # 메모리 버스. 여러 전송이 하나를 함께 쓴다. retention을 주면 처리가 끝난 항목을 지운다(기본은 지우지 않음)
+  ├── LocalStreamClient           # LOCAL 버스 서버의 InMemoryStreamClient에 multiprocessing proxy로 명령을 넘기는 어댑터
   └── RedisStreamClient           # redis-py 어댑터. 여러 전송이 하나를 함께 쓴다. 소유자·전달 횟수를 확인하고 바꾸는 동작은 Lua 스크립트 하나로 실행한다
+  LocalBusServer                  # LOCAL 버스(InMemoryStreamClient)를 서버 프로세스 하나에 띄우고 내린다
   StreamEntry (frozen dataclass)  # IStreamClient가 가져온 항목 한 건
   Delivery (frozen dataclass)     # 받은 메시지 한 건 (봉투, 받은 필드 그대로(읽기 전용), ack 정보). pickle할 수 있다
 
@@ -89,7 +92,7 @@ for delivery in worker.receive(Address.command("normalizer"), "normalizer", max_
 
 ## 전송 계약
 
-모든 백엔드(`StreamTransport`와 그 백엔드의 `IStreamClient`)는 아래 동작을 지킨다. `tests/test_messaging/test_transport_contract.py`가 이것을 확인한다. 다만 기다리는 중에 넘겨받을 메시지가 생기면 깨어나는 동작은 실제 시간이 지나야 해서(메모리 하네스는 가짜 시계를 쓴다) 구현별 테스트(`test_in_memory_transport.py`, `test_redis_stream_transport.py`)에서 확인한다. 새 구현은 이 동작에 해당하는 테스트를 따로 만든다.
+모든 백엔드(`StreamTransport`와 그 백엔드의 `IStreamClient`)는 아래 동작을 지킨다. `tests/test_messaging/test_transport_contract.py`가 이것을 확인한다. 다만 기다리는 중에 넘겨받을 메시지가 생기면 깨어나는 동작은 실제 시간이 지나야 해서(메모리 하네스는 가짜 시계를 쓴다) 구현별 테스트(`test_in_memory_transport.py`, `test_local_transport.py`, `test_redis_stream_transport.py`)에서 확인한다. 새 구현은 이 동작에 해당하는 테스트를 따로 만든다.
 
 계약은 Redis Streams, Kafka Share Group처럼 메시지 단위로 ack하는 브로커라면 지킬 수 있는 만큼만 보장한다. 브로커를 바꿔도 이 계약에 기대는 코드는 그대로 동작해야 하기 때문이다. 구현이 더 강하게 보장하는 동작은 아래 "구현별 보장"에 적고 구현별 테스트에서 확인한다. 런타임과 핸들러는 그 동작에 기대지 않는다.
 
@@ -109,7 +112,7 @@ for delivery in worker.receive(Address.command("normalizer"), "normalizer", max_
 - `release()`는 메시지를 같은 그룹에서 곧바로 다시 가져갈 수 있게 돌려놓는다. 다른 그룹에는 영향이 없다.
 - `reject()`는 받은 필드를 DLQ 주소(`Address.dlq_for(address, group)`)로 옮기고 원본은 ack한다. 이 버전이 모르는 필드도 남기고, `attempt`에 이 그룹으로 다시 전달된 횟수를 더하며, 다시 보낼 곳을 알 수 있게 `origin_address`와 `origin_group` 필드를 더한다. DLQ에는 최소 한 번 들어간다. DLQ에 쓰는 일과 원본 ack를 한 번에 할 수 없는 브로커가 있어서, 같은 전달을 다시 reject하면 DLQ에 사본이 더 남을 수 있다. DLQ를 읽는 쪽도 봉투의 `id`로 중복을 거른다. DLQ 주소에서 받은 메시지를 reject하면 다시 옮기지 않고 ack만 하므로, 원본과 원래 주소는 그 DLQ에 그대로 남는다.
 - `claim_idle`이 지나 다른 소비자가 넘겨받은 뒤나, 이미 `release()`한 뒤에는 그 전달로 `touch()`, `release()`를 불러도 아무 일도 일어나지 않는다. `reject()`도 원본의 처리를 바꾸지 않는다. release한 메시지는 같은 그룹에 다시 전달되고, 넘겨받은 소비자의 전달은 그대로 유효하다. 다만 DLQ에 사본이 남을 수 있다. 넘겨받은 소비자의 처리를 방해하지 않기 위해서다. `ack()`는 처리가 끝났다는 뜻이므로 그대로 반영한다.
-- 봉투를 읽을 수 없거나(지원하지 않는 `specversion`, `content_type` 포함) 페이로드가 없거나 JSON이 아닌 메시지는 돌려주지 않고 DLQ 주소로 옮긴다. 같은 배치의 다른 메시지는 그대로 받는다. DLQ 주소를 읽을 때는 다시 옮기지 않고 ack만 하므로, 원본은 그 DLQ 주소에 그대로 남는다. 이런 항목은 전송의 `receive()`로는 받을 수 없으므로 저장소를 직접 조회한다(`InMemoryStreamClient.entries()`, Redis `XRANGE`).
+- 봉투를 읽을 수 없거나(지원하지 않는 `specversion`, `content_type` 포함) 페이로드가 없거나 JSON이 아닌 메시지는 돌려주지 않고 DLQ 주소로 옮긴다. 같은 배치의 다른 메시지는 그대로 받는다. DLQ 주소를 읽을 때는 다시 옮기지 않고 ack만 하므로, 원본은 그 DLQ 주소에 그대로 남는다. 이런 항목은 전송의 `receive()`로는 받을 수 없으므로 저장소를 직접 조회한다(`InMemoryStreamClient.entries()`, `LocalStreamClient.entries()`, Redis `XRANGE`).
 - 전달 보장은 최소 한 번이다. 같은 메시지가 두 번 올 수 있으므로 받는 쪽은 봉투의 `id`로 중복을 거른다.
 
 DLQ의 메시지를 `send(origin_address, ...)`로 다시 보내면 `attempt`는 1부터 다시 센다. 그리고 그 주소를 읽는 모든 그룹이 다시 받는다. 이벤트 주소라면 실패한 그룹뿐 아니라 이미 처리한 그룹도 받으므로, 받는 쪽의 중복 제거에 기대야 한다. 실패한 그룹에만 다시 보내는 기능은 아직 없다.
@@ -118,10 +121,109 @@ DLQ의 메시지를 `send(origin_address, ...)`로 다시 보내면 `attempt`는
 
 계약보다 강한 보장이다. 해당 구현을 쓸 때만 성립하므로 런타임과 핸들러는 기대지 않는다.
 
-| 보장 | InMemory | Redis Streams | 확인하는 테스트 |
-|---|---|---|---|
-| 재시작 즉시 복구: 같은 소비자 이름으로 다시 만든 전송 객체가 주소와 그룹을 처음 읽을 때, 받아 두고 ack하지 못한 메시지를 `claim_idle`을 기다리지 않고 모두 돌려줄 때까지 그것부터 `max_count`씩 돌려준다 | 예 | 예 | `test_in_memory_transport.py`, `test_redis_stream_transport.py` |
-| DLQ에 한 번만: 같은 전달을 두 번 reject하거나, 넘겨받기·release 뒤에 reject해도 DLQ에 사본이 더 생기지 않는다 | 예 | 예 | `test_in_memory_transport.py`, `test_redis_stream_transport.py` |
+| 보장 | InMemory | LOCAL | Redis Streams | 확인하는 테스트 |
+|---|---|---|---|---|
+| 재시작 즉시 복구: 같은 소비자 이름으로 다시 만든 전송 객체가 주소와 그룹을 처음 읽을 때, 받아 두고 ack하지 못한 메시지를 `claim_idle`을 기다리지 않고 모두 돌려줄 때까지 그것부터 `max_count`씩 돌려준다 | 예 | 예 | 예 | `test_in_memory_transport.py`, `test_local_transport.py`, `test_redis_stream_transport.py` |
+| DLQ에 한 번만: 같은 전달을 두 번 reject하거나, 넘겨받기·release 뒤에 reject해도 DLQ에 사본이 더 생기지 않는다 | 예 | 예 | 예 | `test_in_memory_transport.py`, `test_redis_stream_transport.py` |
+
+LOCAL은 서버 프로세스 안의 `InMemoryStreamClient`가 명령을 처리하므로 InMemory와 같은 보장을 한다.
+
+---
+
+## LOCAL 전송 (같은 서버 안)
+
+같은 서버 안의 프로세스끼리(Manager와 Worker, 한 작업 안의 모듈들) 쓰는 전송이다. `LocalBusServer`가 서버 프로세스 하나에 메모리 버스(`InMemoryStreamClient`)를 띄우고, 다른 프로세스는 multiprocessing proxy로 그 버스를 함께 쓴다. 외부 브로커 없이 Redis 전송과 같은 계약을 지키므로, 핸들러 코드를 바꾸지 않고 부품 팩토리만 바꿔 여러 서버로 옮길 수 있다.
+
+기존 공유 큐(`MultiProcessManager`의 `pop_shared_queue`)와 같은 multiprocessing Manager 서버 방식이지만, 꺼낸 메시지를 지우지 않고 ack할 때까지 처리 중으로 남긴다. 그래서 처리하던 Worker가 죽어도 메시지를 잃지 않는다.
+
+| | 기존 공유 큐 | LOCAL 전송 |
+|---|---|---|
+| 꺼낼 때 | 큐에서 빠진다 | 그룹의 처리 중 목록에 남는다 |
+| 처리하던 Worker가 죽으면 | 메시지를 잃는다 | `claim_idle` 뒤 다른 Worker가 넘겨받고, 같은 이름으로 다시 뜨면 곧바로 돌려받는다 |
+| 그룹, release, DLQ | 없다 | 전송 계약 그대로 |
+| Worker 코드 | LOCAL 전용(`pop_shared_queue`) | Redis 전송과 같은 `ITransport` 코드 |
+
+`MultiProcessManager`는 그대로 프로세스를 띄우고 내리는 데 쓰고, 프로세스끼리 주고받는 메시지만 LOCAL 버스로 보낸다. 지금은 `MultiProcessManager.append()`가 공유 큐를 넣으려고 `IQueueProcess`만 받으므로, 공유 큐를 쓰지 않아도 Worker는 `QueueProcess`를 상속한다.
+
+```python
+# normalizer.py: 자식 프로세스가 import할 수 있도록 프로세스 클래스는 별도 모듈에 둔다(process README)
+import socket
+from datetime import timedelta
+
+from pydantic import BaseModel
+
+from python_library.messaging.protocol import Address
+from python_library.messaging.transport import ITransportInfoFactory, TransportFactory
+from python_library.process.queue_process import QueueProcess
+
+
+class NormalizeFile(BaseModel):
+    path: str
+
+
+class NormalizeWorker(QueueProcess):
+    def __init__(self, info_factory: ITransportInfoFactory, slot: int) -> None:
+        super().__init__()
+        self._info_factory = info_factory  # 주소와 authkey만 들어 있어 자식 프로세스로 넘어간다
+        self._consumer = f"normalizer/{socket.gethostname()}/{slot}"
+
+    def action(self) -> None:
+        # 연결은 자식 프로세스 안에서 만든다
+        transport = TransportFactory(self._info_factory).create_transport(self._consumer)
+        while not self.is_stop():
+            for delivery in transport.receive(
+                Address.command("normalizer"), "normalizer", max_count=1, timeout=timedelta(seconds=1)
+            ):
+                message = delivery.decode(NormalizeFile)
+                ...  # 여기서 죽어도 claim_idle 뒤 다른 Worker가 가져간다
+                transport.ack(delivery)
+```
+
+```python
+# main.py
+from normalizer import NormalizeFile, NormalizeWorker
+
+from python_library.messaging.protocol import Address, E_MESSAGE_KIND, Envelope, Message
+from python_library.messaging.transport import LocalBusServer, TransportFactory
+from python_library.process.multi_process_manager import MultiProcessManager
+
+if __name__ == "__main__":
+    with LocalBusServer() as bus:  # 버스 서버 프로세스. with를 빠져나오면 내린다
+        info_factory = bus.info_factory()
+
+        manager = MultiProcessManager()
+        manager.append(NormalizeWorker(info_factory, slot=0))
+        manager.append(NormalizeWorker(info_factory, slot=1))
+        manager.start()
+
+        client = TransportFactory(info_factory).create_transport("main/host-a/0")
+        envelope = Envelope.new("normalization.file", 1, E_MESSAGE_KIND.COMMAND, "main/host-a/0")
+        client.send(Address.command("normalizer"), Message(envelope=envelope, payload=NormalizeFile(path="raw/a.pcap")))
+        ...
+        manager.shutdown()
+```
+
+여러 서버로 늘릴 때는 Worker를 그대로 두고 `info_factory`만 `RedisStreamTransportInfoFactory(RedisStreamClient.from_url(...))`로 바꾼다.
+
+| 계약 | LOCAL에서 하는 일 |
+|---|---|
+| 버스 | 서버 프로세스 안의 `InMemoryStreamClient` 하나. 모든 접속이 같은 인스턴스를 쓴다 |
+| 접속 | `multiprocessing.managers.BaseManager` proxy. 접속마다 서버 스레드가 하나씩 붙으므로 여러 프로세스가 동시에 기다려도 서로 막지 않는다 |
+| 기다리기 | 서버 안에서 블로킹 대기한다. 새 메시지나 release로 깨어나며 넘겨받을 시점까지만 잔다. 클라이언트는 서버 대기를 `LocalStreamClient.MAX_SERVER_WAIT`(1초)씩 잘라 다시 부른다. 기다리던 Worker가 죽어도 서버의 대기는 멈추지 않으므로, 그사이 온 메시지가 죽은 소비자에게 가 `claim_idle` 뒤에야 다시 처리되는 구간을 1초로 줄이기 위해서다(Redis의 `CLAIM_CHECK_INTERVAL`과 같은 수준) |
+| 넘겨받기 시각 | 서버 프로세스의 시계 하나로 잰다 |
+| 길이 관리 | 모든 그룹이 처리를 마쳤고 `retention`(기본 1시간)보다 오래된 항목을 지운다. 규칙은 Redis와 같고(아래 "스트림 길이 관리"), receive가 읽은 뒤 주소마다 `TRIM_INTERVAL`(1분)에 한 번 실행한다. 더 이상 아무도 읽지 않는 주소(죽은 인스턴스의 inbox 등)도 자르도록 서버가 `LocalBusServer.SWEEP_INTERVAL`(1분)마다 모든 주소를 자른다. 바로 지우려면 `LocalStreamClient.trim(address)`를 부른다 |
+
+- 메시지는 서버 프로세스 메모리에만 있다. 서버 프로세스가 죽거나 `shutdown()`하면 남은 메시지도 사라진다. Worker가 죽는 것은 견디지만 서버가 죽는 것은 견디지 못한다. 같은 서버 안의 통신이라 그 서버가 죽으면 Worker도 함께 죽는 범위로 본다.
+- `LocalBusServer()`의 주소는 기본으로 플랫폼 기본 방식(Linux는 임시 유닉스 소켓)으로 정하고, authkey는 무작위로 만든다. 자식이 아닌 프로세스도 붙게 하려면 `LocalBusServer(address=..., authkey=...)`로 정해 두고 그 프로세스에서 `LocalTransportInfoFactory(address, authkey)`를 만든다. 이미 쓰는 주소면 `start()`가 `RuntimeError`를 던진다. 유닉스 소켓 경로를 정하면 서버가 사는 동안 `<경로>.lock` 파일을 잠가 두고, 잠금을 얻으면 그 경로에 남은 소켓 파일을 죽은 서버(SIGKILL, OOM)가 남긴 것으로 보고 지운 뒤 띄운다. 그래서 그 경로는 다른 프로그램과 함께 쓰지 않는다. 잠금 파일은 지우지 않고 남겨 둔다.
+- `retention`은 처리가 끝난 메시지가 서버 프로세스 메모리에 남는 기간이다. 메모리를 덜 쓰도록 Redis(1일)보다 짧은 1시간을 기본값으로 둔다. 지우는 규칙이 Redis와 같으므로 처리를 기다리는 메시지, 그룹이 없는 주소의 메시지, DLQ는 지우지 않고 계속 쌓인다. DLQ는 운영자가 비운다. 주소와 그룹의 상태(마지막으로 전달한 ID 등)도 항목을 지운 뒤에 남으므로, 주소 이름이 계속 새로 생기면(인스턴스마다 다른 inbox) 그만큼 조금씩 늘어난다.
+- `start()`와 `shutdown()`은 `if __name__ == "__main__":` 아래에서 부른다. 서버 프로세스를 띄우므로 process README의 forkserver 규칙을 따른다. 부품 팩토리는 프로세스 속성으로 들고 시작해도 되고, 전송은 `action()` 안에서 만든다.
+- 서버 프로세스는 부모 프로세스가 어떻게 끝나든 함께 내려간다. 부모가 정상 종료하면 daemon 프로세스 정리로, SIGKILL이나 OOM으로 죽으면 서버가 부모의 종료를 알아채고 `shutdown()`과 같은 정상 종료 절차를 밟는다. 그래서 고정 주소를 써도 부모를 다시 띄울 때 이미 쓰는 주소로 실패하지 않는다. Linux는 pidfd로 부모 프로세스 자체를 지켜본다. 그 밖의 OS는 multiprocessing의 부모 sentinel만 보므로, 부모가 시작 방식 `fork`로 띄운 자식이 살아 있으면 그 자식이 모두 끝날 때까지 알아채지 못한다. 부모와 서버가 함께 SIGTERM을 받아도(systemd 정지 등) 첫 신호로만 종료하므로 정리를 건너뛰지 않는다. 서버 프로세스가 daemon이라 daemon 프로세스 안에서는 `LocalBusServer`를 시작할 수 없다(multiprocessing 제약).
+- 서버가 내려간 뒤 전송을 쓰거나 부품 팩토리로 클라이언트를 만들면 `ConnectionError`를 던진다. 같은 주소와 authkey로 서버를 다시 띄우면 이미 만든 전송은 스레드마다 처음 한 번 `ConnectionError`를 던지고, 그 뒤 호출부터 새 서버에 다시 접속해 그대로 쓸 수 있다. 예전 서버에 있던 메시지는 사라졌다. 클라이언트는 서버 버스의 참조 수를 줄이지 않는다. 다시 띄운 서버의 버스 id가 예전과 같게 나올 수 있어서, 예전 클라이언트가 사라질 때 새 서버의 버스를 지우는 일을 막기 위해서다.
+- 터미널의 Ctrl+C는 서버 프로세스가 무시한다. 부모가 받아 `shutdown()`으로 내린다(`with`를 쓰면 자동). `shutdown()`은 SIGTERM으로 서버를 정상 종료시켜 유닉스 소켓 파일과 임시 폴더를 지운다. `start()`가 서버를 기다리는 중에 끊기면 서버 프로세스를 내리고 예외를 다시 던진다. 전송 호출이 Ctrl+C 등으로 응답을 받기 전에 끊기면 그 스레드의 연결을 버리고 다음 호출에서 새로 접속한다. 남은 응답을 다음 호출이 받지 않게 하기 위해서다.
+
+### 테스트
+
+LOCAL은 외부 브로커가 없어 항상 돈다. 계약 테스트 전체(`harness`의 `local`)와 LOCAL 구현별 테스트(`test_local_transport.py`: 다른 프로세스가 보낸 메시지로 깨어나기, Worker 프로세스 kill -9 뒤 넘겨받기와 재시작 즉시 복구, 기다리던 Worker가 죽은 뒤 보낸 메시지를 다른 Worker가 곧바로 받기, 끊긴 호출의 응답이 다음 호출로 새지 않기, 서버를 내린 뒤의 `ConnectionError`, 이미 쓰는 주소, 서버의 retention과 모든 주소 정리, 부모가 SIGKILL되면 서버도 내려가기(부모가 fork로 띄운 자식이 남아 있어도), 죽은 서버가 남긴 소켓 파일 위에 다시 띄우기, 고정 주소를 쓰는 서버가 살아 있으면 시작 실패, 시작을 기다리다 끊기면 서버를 남기지 않기, 같은 주소로 다시 띄운 서버에 다시 접속하기, 예전 서버의 클라이언트가 사라져도 새 클라이언트가 그대로 동작하기)가 forkserver로 띄운 프로세스에서 돈다. 테스트마다 서버 프로세스를 새로 띄우고 끝나면 내린다. 길이 관리 규칙은 가짜 시계를 넣은 `InMemoryStreamClient`로 확인한다(`test_in_memory_transport.py`).
 
 ---
 
@@ -287,6 +389,6 @@ if store.put_if_absent("port:8000", owner, timedelta(seconds=30)):
    - `send_raw`, `read_raw`: 코덱을 거치지 않고 필드를 그대로 쓰고 읽는다. 깨진 메시지와 모르는 필드를 확인할 때 쓴다.
    - `close`: 테스트가 끝나면 남은 데이터를 지운다. 모든 테스트가 같은 주소를 쓰므로 외부 브로커를 쓰는 구현은 반드시 비운다.
 
-   외부 브로커는 가짜 시계를 쓸 수 없으므로 Redis 하네스처럼 짧은 `claim_idle`(300ms)을 기본값으로 두고 `pass_claim_idle`에서 실제로 기다린다.
+   외부 브로커와 LOCAL 버스는 가짜 시계를 쓸 수 없으므로 Redis·LOCAL 하네스처럼 짧은 `claim_idle`(300ms)을 기본값으로 두고 `pass_claim_idle`에서 실제로 기다린다.
 
    이렇게 하면 계약 테스트 전체가 새 구현에 대해서도 돈다.

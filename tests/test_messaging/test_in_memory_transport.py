@@ -1,6 +1,8 @@
 import time
 from datetime import timedelta
 
+import pytest
+
 from python_library.messaging.protocol import Address
 from python_library.messaging.transport import (
     InMemoryStreamClient,
@@ -135,3 +137,141 @@ def test_subclass_default_max_deliveries_is_used(make_message):
     transport.release(delivery)
 
     assert transport.receive(ADDRESS, GROUP, 10, timedelta(0)) == []
+
+
+RETENTION = timedelta(minutes=5)
+
+
+def _retaining_client() -> tuple[InMemoryStreamClient, _FakeClock]:
+    clock = _FakeClock()
+    return InMemoryStreamClient(clock, retention=RETENTION), clock
+
+
+def _send(transport: ITransport, make_message, count: int) -> list[str]:
+    messages = [make_message(str(index)) for index in range(count)]
+    for message in messages:
+        transport.send(ADDRESS, message)
+    return [str(message.envelope.id) for message in messages]
+
+
+def _remaining(client: InMemoryStreamClient, address: str = ADDRESS) -> list[str]:
+    return [fields["id"] for fields in client.entries(address)]
+
+
+def _receive_and_ack_all(transport: ITransport, group: str) -> None:
+    for delivery in transport.receive(ADDRESS, group, 100, NO_WAIT):
+        transport.ack(delivery)
+
+
+def _pass_retention(clock: _FakeClock) -> None:
+    clock.now += RETENTION.total_seconds() + 1
+
+
+# 아래 trim 테스트는 RedisStreamClient의 길이 관리 테스트(test_redis_stream_trim.py)와 같은 규칙을 확인한다.
+def test_trim_deletes_entries_every_group_acked_after_retention(make_message):
+    client, clock = _retaining_client()
+    transport = _transport(client, "greeter/host-a/0", CLAIM_IDLE)
+    _send(transport, make_message, 3)
+    _receive_and_ack_all(transport, "group-a")
+    _receive_and_ack_all(transport, "group-b")
+
+    assert client.trim(ADDRESS) == 0
+    _pass_retention(clock)
+    assert client.trim(ADDRESS) == 3
+    assert _remaining(client) == []
+
+
+def test_trim_keeps_entries_from_oldest_unacked_of_any_group(make_message):
+    client, clock = _retaining_client()
+    transport = _transport(client, "greeter/host-a/0", CLAIM_IDLE)
+    ids = _send(transport, make_message, 3)
+    _receive_and_ack_all(transport, "group-a")
+    first, second, third = transport.receive(ADDRESS, "group-b", 100, NO_WAIT)
+    transport.ack(first)
+    transport.ack(third)
+    _pass_retention(clock)
+
+    client.trim(ADDRESS)
+
+    assert _remaining(client) == ids[1:]
+
+
+def test_trim_keeps_entries_not_yet_delivered_to_a_group(make_message):
+    client, clock = _retaining_client()
+    transport = _transport(client, "greeter/host-a/0", CLAIM_IDLE)
+    ids = _send(transport, make_message, 3)
+    _receive_and_ack_all(transport, "group-a")
+    [delivery] = transport.receive(ADDRESS, "group-b", 1, NO_WAIT)
+    transport.ack(delivery)
+    _pass_retention(clock)
+
+    client.trim(ADDRESS)
+
+    assert _remaining(client) == ids[1:]
+
+
+def test_trim_keeps_released_entry(make_message):
+    client, clock = _retaining_client()
+    transport = _transport(client, "greeter/host-a/0", CLAIM_IDLE)
+    ids = _send(transport, make_message, 1)
+    [delivery] = transport.receive(ADDRESS, "group-a", 1, NO_WAIT)
+    transport.release(delivery)
+    _pass_retention(clock)
+
+    client.trim(ADDRESS)
+
+    assert _remaining(client) == ids
+
+
+def test_trim_keeps_address_without_group_and_dlq(make_message):
+    client, clock = _retaining_client()
+    transport = _transport(client, "greeter/host-a/0", CLAIM_IDLE)
+    ids = _send(transport, make_message, 1)
+    [delivery] = transport.receive(ADDRESS, GROUP, 1, NO_WAIT)
+    transport.reject(delivery)
+    dlq = Address.dlq(GROUP)
+    _transport(client, "operator/host-a/0", CLAIM_IDLE).receive(dlq, "ops", 10, NO_WAIT)
+    unread = Address.command("nobody-reads-this")
+    transport.send(unread, make_message())
+    _pass_retention(clock)
+
+    assert client.trim(dlq) == 0
+    assert client.trim(unread) == 0
+    assert [fields["id"] for fields in client.entries(dlq)] == ids
+    assert len(client.entries(unread)) == 1
+
+
+def test_trim_without_retention_keeps_everything(make_message):
+    clock = _FakeClock()
+    client = InMemoryStreamClient(clock)
+    transport = _transport(client, "greeter/host-a/0", CLAIM_IDLE)
+    ids = _send(transport, make_message, 2)
+    _receive_and_ack_all(transport, GROUP)
+    clock.now += 10**9
+
+    assert client.trim(ADDRESS) == 0
+    assert _remaining(client) == ids
+
+
+def test_receive_trims_at_most_once_per_trim_interval(make_message):
+    client, clock = _retaining_client()
+    transport = _transport(client, "greeter/host-a/0", CLAIM_IDLE)
+    _send(transport, make_message, 1)
+    interval = InMemoryStreamClient.TRIM_INTERVAL.total_seconds()
+    # 보존 기간이 끝나기 직전에 받아 처리한다. 이 receive가 trim 간격의 시작점이 된다.
+    clock.now = RETENTION.total_seconds() - interval / 2
+    _receive_and_ack_all(transport, GROUP)
+
+    # 보존 기간은 지났지만 마지막 trim에서 간격이 지나지 않았다.
+    clock.now = RETENTION.total_seconds() + 1
+    transport.receive(ADDRESS, GROUP, 1, NO_WAIT)
+    assert len(client.entries(ADDRESS)) == 1
+
+    clock.now = RETENTION.total_seconds() + interval / 2
+    transport.receive(ADDRESS, GROUP, 1, NO_WAIT)
+    assert client.entries(ADDRESS) == []
+
+
+def test_negative_retention_is_rejected():
+    with pytest.raises(ValueError):
+        InMemoryStreamClient(retention=timedelta(milliseconds=-1))
