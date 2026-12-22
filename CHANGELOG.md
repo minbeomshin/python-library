@@ -1,0 +1,80 @@
+# CHANGELOG
+
+버전은 [Semantic Versioning](https://semver.org/lang/ko/)을 따른다. 영역(패키지)별로 나눠 적고, 하위 호환되지 않는 변경은 옮겨 가는 방법을 함께 적는다.
+번호는 GitHub Issue 번호다.
+
+## 4.0.0 - 2026-12-22
+
+v3.2.0 이후의 변경이다. 3.3.0과 3.4.0은 `pyproject.toml`에서만 올렸고 태그로 배포하지 않았으므로 이 버전에 함께 적는다.
+
+### 하위 호환되지 않는 변경
+
+#### state: `StateMachine`·`abState`·`Transition` 구조로 재구성 (#88)
+
+`StateComponent`, `StateManager`, `StateMap`을 지우고 `StateMachine` 하나로 합쳤다. 상태는 owner와 machine을 필드로 들지 않고, 훅이 owner를 인자로 받아 다음 상태를 `Transition`으로 반환한다.
+
+| 3.x | 4.0.0 |
+|---|---|
+| `StateComponent(owner, StateMap({id: State(state_map, id), ...}), init_state_id)` | `StateMachine(owner, states={id: State, ...}, initial=id)`. 상태 객체 대신 factory(보통 상태 클래스)를 넘기고, machine마다 새로 만든다 |
+| `component.change_state(id, dto)` | `machine.request(id, dto)`, 또는 훅에서 `Transition(id, dto)` 반환 |
+| 프레임마다 `on_change_state()` → `on_proc_every_frame()` | `machine.tick()` 한 번 (예약 적용 → `on_proc_every_frame`) |
+| `abState.on_enter(self)`, `self.state_param_dto`, `self.owner` | `on_enter(self, owner, dto)`. dto는 받는 상태가 `isinstance`로 확인한다 |
+| `abState.on_leave(self)` | `on_leave(self, owner)`. 안에서 전환을 요청하면 `RuntimeError` |
+| `abState.on_proc_every_frame(self)` | `on_proc_every_frame(self, owner) -> Transition \| None` (추상 메서드) |
+| `on_proc_once()` | 없앴다. `on_enter`에서 처리한다 |
+| `get_current_state_id()` | `machine.current_id`. 첫 `tick()` 전에는 `None` |
+
+동작도 바뀌었다.
+
+- 초기 상태의 `on_enter`는 생성자가 아니라 첫 `tick()`에서 불린다. owner 생성자 안에서 machine을 만들어도 owner가 다 만들어진 뒤에 진입한다.
+- 등록되지 않은 id로 전환하면 그 자리에서 `ValueError`가 나고 현재 상태는 바뀌지 않는다.
+- `on_enter`에서 예약한 전환이 사라지던 문제, `on_proc_once`가 두 번 불리던 문제, `StateMap`을 공유하면 owner가 덮어써지던 문제를 고쳤다.
+
+자세한 규칙과 예시는 `src/python_library/state/README.md`에 있다.
+
+#### messaging: 전송을 `StreamTransport`와 브로커별 `IStreamClient`로 재편 (#87, #85)
+
+`InMemoryTransport`의 계약 규칙을 `StreamTransport`로 옮기고, 브로커 명령은 `IStreamClient`로 나눴다. 전송은 부품 팩토리(`ITransportInfoFactory`)와 조립 팩토리(`TransportFactory`)로 만든다.
+
+| 3.x | 4.0.0 |
+|---|---|
+| `InMemoryBroker()` | `InMemoryStreamClient()` (`InMemoryTransportInfoFactory`가 하나를 만들어 함께 쓴다) |
+| `InMemoryTransport(broker, consumer, claim_idle, max_deliveries)` | `TransportFactory(InMemoryTransportInfoFactory(), claim_idle, max_deliveries).create_transport(consumer)` |
+
+전송 계약(`ITransport`)도 브로커에 맞춰 완화했다(#85).
+
+- 재시작 복구는 "늦어도 `claim_idle` 뒤 같은 그룹에 다시 전달"이다. 즉시 복구는 구현별 보장이다.
+- `reject()`의 DLQ 이동은 최소 한 번이다. DLQ에 사본이 남을 수 있으므로 DLQ를 읽는 쪽도 봉투의 `id`로 중복을 거른다.
+- `ack`·`touch`·`release`·`reject`는 `Delivery`를 받은 전송 객체로 부른다.
+
+구현별 보장은 `src/python_library/messaging/README.md`의 "구현별 보장" 표에 있다.
+
+### 추가
+
+#### messaging
+
+- Redis Streams 전송: `RedisStreamClient`, `RedisStreamTransportInfoFactory` (#74). 지원 하한은 Redis 6.2·Valkey 7.2
+- Redis 스트림 길이 관리: 모든 그룹이 처리를 마쳤고 `retention`(기본 1일)보다 오래된 항목을 지운다 (#95)
+- 상태 저장소 `IStateStore`와 `InMemoryStateStore`, `RedisStateStore`: TTL이 있는 키-값 상태 (#97)
+- `IStateStore.delete_if_equals()`, `refresh_if_equals()`: 소유자를 확인한 뒤 삭제·연장 (#100)
+- 같은 서버 안의 프로세스끼리 쓰는 LOCAL 전송: `LocalBusServer`, `LocalStreamClient`, `LocalTransportInfoFactory` (#103)
+- `InMemoryStreamClient`의 `retention`, `trim()`, `trim_all()` (#103). 기본값 `None`은 지금처럼 지우지 않는다
+- `messaging` extra에 `redis>=6.2` 의존성 추가
+
+#### singleton
+
+- `Singleton.reset()`: 테스트에서 인스턴스를 지운다 (#77)
+
+### 수정
+
+- process: `MultiProcessManager.start()`가 하위 프로세스 시작 실패를 호출한 쪽으로 던진다 (#64)
+- process: `MultiProcessManager.shutdown()`이 하위 프로세스와 Manager 서버 프로세스를 내린다 (#68)
+- singleton: `Singleton.instance()`를 처음 동시에 불러도 인스턴스를 하나만 만든다 (#79)
+- storage: S3 `get_file_list()`·`is_exists()` 조회 버그 (#77)
+- configure: `set_config()`가 이미 만든 `AppConfig` 인스턴스의 설정도 다시 읽는다 (#92)
+- messaging: `RedisStreamClient.from_url()`이 `unix://` 소켓 URL을 받는다 (#99)
+
+### 기타
+
+- ruff lint 규칙(E, F, I, N, UP)을 적용하고 타입 표기를 PEP 695 문법으로 바꿨다. 동작은 같다 (#84)
+- 테스트: forkserver에서의 `MultiProcessManager` 통합 테스트, 외부 환경이 없으면 skip하는 테스트 정리 (#65, #71, #72, #73)
