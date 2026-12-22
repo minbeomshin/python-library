@@ -144,7 +144,7 @@ worker = factory.create_transport("normalizer/host-b/0")
 client.close()
 ```
 
-`RedisStreamClient(redis)`로 직접 만든 redis-py 클라이언트를 넘겨도 된다. 이때 클라이언트는 `decode_responses=True`, `protocol=2`로 만들어야 한다(redis-py 8은 `protocol`을 주지 않으면 RESP3로 붙는다). 블로킹 읽기가 최대 `RedisStreamClient.CLAIM_CHECK_INTERVAL`(1초)까지 기다리고 네트워크 왕복이 더해지므로 `socket_timeout`을 두면 그 두 배 이상이어야 한다. 조건을 어기면 `ValueError`를 던진다. redis-py 8의 `legacy_responses`를 끄면 응답 형태가 바뀌므로 이것도 거부한다. `from_url`은 URL 쿼리와 인자에 무엇이 있든 `decode_responses`와 `protocol`을 알아서 맞추고 `legacy_responses`는 무시한다. `close()`는 `from_url`로 만든 클라이언트만 닫으므로, 직접 넘긴 클라이언트는 만든 쪽이 닫는다. 생성자와 `from_url`은 처리가 끝난 메시지를 남길 기간 `retention`(기본 1일)을 받는다(아래 "스트림 길이 관리").
+`RedisStreamClient(redis)`로 직접 만든 redis-py 클라이언트를 넘겨도 된다. 이때 클라이언트는 `decode_responses=True`, `protocol=2`로 만들어야 한다(redis-py 8은 `protocol`을 주지 않으면 RESP3로 붙는다). 블로킹 읽기가 최대 `RedisStreamClient.CLAIM_CHECK_INTERVAL`(1초)까지 기다리고 네트워크 왕복이 더해지므로 `socket_timeout`을 두면 그 두 배 이상이어야 한다. 조건을 어기면 `ValueError`를 던진다. redis-py 8의 `legacy_responses`를 끄면 응답 형태가 바뀌므로 이것도 거부한다. `from_url`은 URL 쿼리와 인자에 무엇이 있든 `decode_responses`와 `protocol`을 알아서 맞추고 `legacy_responses`는 무시한다. `unix:///경로` 소켓 URL도 받는다. `close()`는 `from_url`로 만든 클라이언트만 닫으므로, 직접 넘긴 클라이언트는 만든 쪽이 닫는다. 생성자와 `from_url`은 처리가 끝난 메시지를 남길 기간 `retention`(기본 1일)을 받는다(아래 "스트림 길이 관리").
 
 | 계약 | Redis에서 하는 일 |
 |---|---|

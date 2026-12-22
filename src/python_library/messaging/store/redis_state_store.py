@@ -1,9 +1,9 @@
 from datetime import timedelta
 from typing import Any, ClassVar, Self
-from urllib.parse import parse_qsl, urlencode
 
 from redis import Redis
 
+from python_library.messaging.redis_url import RedisUrl
 from python_library.messaging.store.state_store import IStateStore
 from python_library.messaging.store.state_ttl import StateTtl
 
@@ -39,17 +39,8 @@ class RedisStateStore(IStateStore):
     @classmethod
     def from_url(cls, url: str, key_prefix: str = "", **kwargs: Any) -> Self:
         """``kwargs``는 redis-py ``Redis.from_url``에 넘긴다. ``decode_responses``는 URL과 ``kwargs``에 있어도 ``False``로 덮는다."""
-        # redis-py는 URL 쿼리의 옵션을 kwargs보다 나중에 적용하므로 URL에서 먼저 뺀다.
-        # urlunsplit으로 다시 조립하면 unix:///path가 unix:/path로 바뀌어 redis-py가 거부하므로 쿼리만 바꾼다.
-        # fragment는 redis-py(urlsplit)도 버리므로 먼저 떼어 낸다. 남겨 두면 마지막 쿼리 값에 붙는다.
-        base, _, query_string = url.partition("#")[0].partition("?")
-        query = [
-            (name, value)
-            for name, value in parse_qsl(query_string, keep_blank_values=True)
-            if name not in cls._REQUIRED_OPTIONS
-        ]
         redis = Redis.from_url(
-            f"{base}?{urlencode(query)}" if query else base,
+            RedisUrl.without_options(url, cls._REQUIRED_OPTIONS.keys()),
             **{**kwargs, **cls._REQUIRED_OPTIONS},
         )
         store = cls(redis, key_prefix)
