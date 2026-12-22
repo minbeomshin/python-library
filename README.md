@@ -19,7 +19,7 @@ src/python_library/
 ├── job_queue/      # Job 큐 추상화
 ├── process/        # 멀티프로세스 기반 병렬 처리
 ├── thread/         # 멀티스레드 기반 병렬 처리
-├── messaging/      # 서버 간 메시지 통신 코어 (봉투, 코덱, 전송 계약, Redis Streams 전송, TTL 상태 저장소) · 선택 설치 messaging
+├── messaging/      # 서버 간 메시지 통신 코어 (봉투, 코덱, 전송 계약, Redis Streams 전송, LOCAL 전송, TTL 상태 저장소) · 선택 설치 messaging
 ├── category/       # 계층적 컴포넌트 조직 (Composite 패턴)
 ├── configure/      # conf 기반 설정 관리 (Singleton)
 ├── delegate/       # 타입 안전한 콜백 패턴 (Action, Func)
@@ -120,6 +120,8 @@ $ uv run pyright
 [project]
 version = "x.x.x"
 
+# CHANGELOG.md에 버전 항목 추가 (영역별, 하위 호환되지 않는 변경은 옮겨 가는 방법 포함)
+
 # 파이썬 라이브러리 빌드
 $ uv build
 $ {PROJECT_ROOT_PATH}/dist/python_library-{VERSION}-*.whl 파일 생성됨
@@ -130,7 +132,7 @@ $ {PROJECT_ROOT_PATH}/dist/python_library-{VERSION}-*.whl 파일 생성됨
 # whl 파일을 직접 import
 $ uv add ./lib/python_library-0.1.0-py3-none-any.whl
 # github에서 직접 import
-$ uv add git+ssh://git@personal-github/Sinminbeom/python-library.git@1.15.0
+$ uv add git+ssh://git@personal-github/Sinminbeom/python-library.git@v4.0.0
 ```
 
 ---
@@ -168,8 +170,8 @@ $ uv run pytest tests/test_logger/
 | 하위 호환되는 새 기능 추가 | MINOR | 새 패키지 또는 구현체 추가 |
 | 버그 수정, 내부 개선 | PATCH | 기존 동작 유지하면서 수정 |
 
-배포 후 git tag를 버전명으로 생성한다.
+배포 후 git tag를 `v` + 버전명으로 생성한다. 버전별 변경은 `CHANGELOG.md`에 적는다.
 ```bash
-$ git tag 2.2.4
-$ git push origin 2.2.4
+$ git tag v4.0.0
+$ git push origin v4.0.0
 ```
