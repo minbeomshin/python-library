@@ -48,6 +48,23 @@ class InMemoryStateStore(IStateStore):
         with self._lock:
             self._entries.pop(key, None)
 
+    def delete_if_equals(self, key: str, value: bytes) -> bool:
+        with self._lock:
+            entry = self._live(key)
+            if entry is None or entry.value != value:
+                return False
+            del self._entries[key]
+            return True
+
+    def refresh_if_equals(self, key: str, value: bytes, ttl: timedelta) -> bool:
+        expires_at = self._expires_at(ttl)
+        with self._lock:
+            entry = self._live(key)
+            if entry is None or entry.value != value:
+                return False
+            self._entries[key] = _Entry(value, expires_at)
+            return True
+
     def scan(self, prefix: str) -> dict[str, bytes]:
         with self._lock:
             # 순회 중에 지우면 dict 크기가 바뀌므로 키 목록을 먼저 복사한다.

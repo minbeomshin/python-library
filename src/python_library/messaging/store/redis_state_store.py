@@ -22,6 +22,15 @@ class RedisStateStore(IStateStore):
     _REQUIRED_OPTIONS: ClassVar[dict[str, Any]] = {"decode_responses": False}
     # 백슬래시도 이스케이프해야 키에 든 백슬래시가 그다음 문자를 이스케이프하지 않는다.
     _GLOB_SPECIALS: ClassVar[bytes] = b"\\*?[]"
+    # 값을 읽어 비교하고 바꾸는 사이에 키가 만료되어 다른 쪽이 다시 잡을 수 있으므로 스크립트 하나로 실행한다.
+    _DELETE_IF_EQUALS_SCRIPT: ClassVar[str] = """
+if redis.call('GET', KEYS[1]) ~= ARGV[1] then return 0 end
+return redis.call('DEL', KEYS[1])
+"""
+    _REFRESH_IF_EQUALS_SCRIPT: ClassVar[str] = """
+if redis.call('GET', KEYS[1]) ~= ARGV[1] then return 0 end
+return redis.call('PEXPIRE', KEYS[1], ARGV[2])
+"""
 
     def __init__(self, redis: Redis, key_prefix: str = "") -> None:
         """``redis``는 ``decode_responses=False``(기본값)로 만든 클라이언트여야 하고, 아니면 ``ValueError``를 던진다.
@@ -35,6 +44,8 @@ class RedisStateStore(IStateStore):
         self._encoder = redis.get_encoder()
         self._owns_redis = False
         self._key_prefix = key_prefix
+        self._delete_if_equals = redis.register_script(self._DELETE_IF_EQUALS_SCRIPT)
+        self._refresh_if_equals = redis.register_script(self._REFRESH_IF_EQUALS_SCRIPT)
 
     @classmethod
     def from_url(cls, url: str, key_prefix: str = "", **kwargs: Any) -> Self:
@@ -67,6 +78,16 @@ class RedisStateStore(IStateStore):
 
     def delete(self, key: str) -> None:
         self._redis.delete(self._key(key))
+
+    def delete_if_equals(self, key: str, value: bytes) -> bool:
+        deleted: Any = self._delete_if_equals(keys=[self._key(key)], args=[value])
+        return bool(deleted)
+
+    def refresh_if_equals(self, key: str, value: bytes, ttl: timedelta) -> bool:
+        refreshed: Any = self._refresh_if_equals(
+            keys=[self._key(key)], args=[value, StateTtl.to_milliseconds(ttl)]
+        )
+        return bool(refreshed)
 
     def scan(self, prefix: str) -> dict[str, bytes]:
         full_prefix = self._key(prefix)
