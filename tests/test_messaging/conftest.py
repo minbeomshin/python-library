@@ -36,6 +36,8 @@ else:
         InMemoryStreamClient,
         InMemoryTransportInfoFactory,
         ITransport,
+        LocalBusServer,
+        LocalStreamClient,
         RedisStreamClient,
         RedisStreamTransportInfoFactory,
         TransportFactory,
@@ -173,11 +175,48 @@ else:
             close=close,
         )
 
-    @pytest.fixture(params=["in_memory", "redis"])
+    # Redis 하네스처럼 실제 시간이 지나야 넘겨받는다.
+    LOCAL_TEST_CLAIM_IDLE = timedelta(milliseconds=300)
+    # 서버 프로세스의 시계와 이 프로세스의 sleep이 어긋나도 claim_idle을 확실히 넘기도록 더 기다린다.
+    LOCAL_CLAIM_IDLE_MARGIN = timedelta(milliseconds=50)
+
+    def _local_harness() -> TransportHarness:
+        server = LocalBusServer()
+        server.start()
+        info_factory = server.info_factory()
+        raw_client = info_factory.create_stream_client()
+        assert isinstance(raw_client, LocalStreamClient)
+        longest_claim_idle = LOCAL_TEST_CLAIM_IDLE
+
+        def make(
+            consumer: str,
+            claim_idle: timedelta = LOCAL_TEST_CLAIM_IDLE,
+            max_deliveries: int | None = None,
+        ) -> ITransport:
+            nonlocal longest_claim_idle
+            # Redis 하네스와 같은 이유로 넘겨받기를 끄려는 아주 긴 claim_idle은 기다리지 않는다.
+            if claim_idle <= REDIS_MAX_PASSABLE_CLAIM_IDLE:
+                longest_claim_idle = max(longest_claim_idle, claim_idle)
+            factory = TransportFactory(info_factory, claim_idle, max_deliveries)
+            return factory.create_transport(consumer)
+
+        def pass_claim_idle() -> None:
+            time.sleep((longest_claim_idle + LOCAL_CLAIM_IDLE_MARGIN).total_seconds())
+
+        return TransportHarness(
+            make=make,
+            pass_claim_idle=pass_claim_idle,
+            send_raw=raw_client.append,
+            read_raw=raw_client.entries,
+            close=server.shutdown,
+        )
+
+    @pytest.fixture(params=["in_memory", "redis", "local"])
     def harness(request: pytest.FixtureRequest) -> Iterator[TransportHarness]:
         factories = {
             "in_memory": _in_memory_harness,
             "redis": lambda: _redis_harness(request.getfixturevalue("redis_url")),
+            "local": _local_harness,
         }
         harness = factories[request.param]()
         yield harness
