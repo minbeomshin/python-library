@@ -30,9 +30,9 @@ transport/
   Delivery (frozen dataclass)     # 받은 메시지 한 건 (봉투, 받은 필드 그대로(읽기 전용), ack 정보). pickle할 수 있다
 
 store/
-  IStateStore (ABC)               # put · put_if_absent · get · delete · scan. TTL이 있는 짧은 상태
+  IStateStore (ABC)               # put · put_if_absent · get · delete · delete_if_equals · refresh_if_equals · scan. TTL이 있는 짧은 상태
   ├── InMemoryStateStore          # 테스트용. 스레드 안전, 가짜 시계로 만료를 확인한다
-  └── RedisStateStore             # redis-py 어댑터 (SET PX · SET NX PX · GET · DEL · SCAN MATCH + MGET)
+  └── RedisStateStore             # redis-py 어댑터 (SET PX · SET NX PX · GET · DEL · SCAN MATCH + MGET). 값을 비교하고 바꾸는 동작은 Lua 스크립트 하나로 실행한다
   StateTtl                        # TTL 규칙 (0 이하 거부, 밀리초 올림)
 ```
 
@@ -207,6 +207,22 @@ members = store.scan("heartbeat:")  # {"heartbeat:normalizer/host-b/0": b"alive"
 store.close()
 ```
 
+`put_if_absent`로 잡은 예약은 값에 주인을 적어 두고, 풀거나 연장할 때 `delete_if_equals`·`refresh_if_equals`로 주인을 확인한다. `delete`와 `put`은 TTL이 지나 다른 쪽이 다시 잡은 키도 지우거나 덮어쓴다.
+
+```python
+owner = b"normalizer/host-b/0"
+if store.put_if_absent("port:8000", owner, timedelta(seconds=30)):
+    try:
+        for chunk in chunks:  # TTL보다 오래 걸리는 작업
+            ...
+            if not store.refresh_if_equals("port:8000", owner, timedelta(seconds=30)):
+                raise RuntimeError("예약을 잃었다")  # 만료되어 다른 쪽이 잡았거나 지워졌다
+    finally:
+        store.delete_if_equals("port:8000", owner)  # 내 예약일 때만 푼다
+```
+
+주인 값은 프로세스마다 다르게 둔다(인스턴스 이름, UUID 등). 같은 값을 쓰는 두 쪽은 서로의 예약을 풀 수 있다. 연장 주기는 TTL보다 충분히 짧게 둔다.
+
 ### 계약
 
 `tests/test_messaging/test_state_store_contract.py`가 두 구현에서 같은 동작을 확인한다.
@@ -218,7 +234,8 @@ store.close()
 - `delete`는 없는 키여도 오류가 나지 않는다.
 - `scan(prefix)`는 `prefix`로 시작하는 살아 있는 키와 값을 `dict`로 돌려준다. `prefix`는 문자열 그대로 비교한다(glob 특수문자도 그대로).
 - `scan`은 한순간의 스냅숏이 아니다. 훑는 사이에 만료되거나 추가된 키는 빠지거나 들어갈 수 있다.
-- 값이 내 것일 때만 지우는 동작(compare-and-delete)은 아직 없다. 필요해지는 런타임 단계에서 추가한다.
+- `delete_if_equals(key, value)`는 살아 있는 키의 값이 `value`와 같을 때만 지우고 `True`를 돌려준다. 다르거나 없거나 만료됐으면 아무것도 바꾸지 않고 `False`를 돌려준다.
+- `refresh_if_equals(key, value, ttl)`는 살아 있는 키의 값이 `value`와 같을 때만 TTL을 `ttl`로 바꾸고(늘리거나 줄인다) `True`를 돌려준다. 다르거나 없거나 만료됐으면 아무것도 바꾸지 않고 `False`를 돌려준다. 만료된 키를 되살리지 않는다. `ttl` 규칙은 `put`과 같다.
 
 ### Redis 구현
 
@@ -228,6 +245,8 @@ store.close()
 | `put` | `SET key value PX <ms>` |
 | `put_if_absent` | `SET key value NX PX <ms>` |
 | `get`, `delete` | `GET`, `DEL` |
+| `delete_if_equals` | Lua 스크립트 하나로 `GET`해서 값이 같으면 `DEL` |
+| `refresh_if_equals` | Lua 스크립트 하나로 `GET`해서 값이 같으면 `PEXPIRE key <ms>` |
 | `scan` | `SCAN ... MATCH <prefix>* COUNT 1000`으로 키를 찾고 찾은 키마다 `MGET`으로 값을 읽는다. `key_prefix`와 `prefix`를 클라이언트의 `encoding`으로 인코딩한 뒤 glob 특수문자 바이트(`*`, `?`, `[`, `]`, `\`)를 이스케이프한다. 여러 바이트 인코딩(shift_jis 등)에서 문자의 뒷 바이트가 특수문자와 같아도 그대로 비교된다. `SCAN`과 `MGET` 사이에 사라진 키는 빼고 돌려준다. 키는 클라이언트의 `encoding`과 `encoding_errors`(쓸 때와 같은 설정)로 되돌린다. 되돌린 키를 다시 인코딩해 같은 바이트가 되지 않는 키(같은 접두사 아래 다른 프로그램이 쓴 바이너리 키 등)는 건너뛰고, 되돌린 문자열이 `key_prefix` + `prefix`로 시작하는 키만 돌려준다 |
 
 - `RedisStateStore(redis)`로 직접 만든 redis-py 클라이언트를 넘겨도 된다. 이때 클라이언트는 `decode_responses=False`(기본값)여야 하고, 아니면 `ValueError`를 던진다. `from_url`은 URL 쿼리와 인자에 무엇이 있든 `decode_responses`를 `False`로 맞춘다. `unix:///경로` 소켓 URL도 받는다.

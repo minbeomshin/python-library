@@ -26,6 +26,22 @@ class IStateStore(ABC):
         """키를 지운다. 없는 키여도 오류가 나지 않는다."""
 
     @abstractmethod
+    def delete_if_equals(self, key: str, value: bytes) -> bool:
+        """살아 있는 키의 값이 ``value``와 같을 때만 지우고 ``True``를 돌려준다.
+
+        다르거나 없거나 만료됐으면 아무것도 바꾸지 않고 ``False``를 돌려준다.
+        ``put_if_absent``로 잡은 예약을 풀 때, TTL이 지나 다른 쪽이 다시 잡은 키를 지우지 않으려고 쓴다.
+        """
+
+    @abstractmethod
+    def refresh_if_equals(self, key: str, value: bytes, ttl: timedelta) -> bool:
+        """살아 있는 키의 값이 ``value``와 같을 때만 TTL을 ``ttl``로 바꾸고 ``True``를 돌려준다.
+
+        다르거나 없거나 만료됐으면 아무것도 바꾸지 않고 ``False``를 돌려준다. ``ttl`` 규칙은 ``put``과 같다.
+        TTL보다 오래 걸리는 작업이 예약을 유지할 때 쓴다. ``False``면 예약을 잃은 것이다.
+        """
+
+    @abstractmethod
     def scan(self, prefix: str) -> dict[str, bytes]:
         """``prefix``로 시작하는 살아 있는 키와 값을 돌려준다. ``prefix``는 glob 패턴이 아니라 문자열 그대로 비교한다.
 
