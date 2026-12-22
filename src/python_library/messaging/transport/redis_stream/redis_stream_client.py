@@ -5,12 +5,12 @@ import time
 from collections.abc import Callable, Mapping
 from datetime import timedelta
 from typing import Any, ClassVar, Self
-from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from redis import Redis
 from redis.exceptions import RedisError, ResponseError
 
 from python_library.messaging.protocol.address import Address
+from python_library.messaging.redis_url import RedisUrl
 from python_library.messaging.transport.stream_client import IStreamClient
 from python_library.messaging.transport.stream_entry import StreamEntry
 
@@ -261,21 +261,16 @@ return redis.call('XTRIM', key, 'MINID', string.format('%d-%d', min_ms, min_seq)
 
         ``decode_responses``와 ``protocol``은 URL과 ``kwargs``에 있어도 이 클래스가 정한 값으로 덮고, ``legacy_responses``는 무시한다.
         """
-        # redis-py는 URL 쿼리의 옵션을 kwargs보다 나중에 적용하므로 URL에서 먼저 뺀다.
-        # 풀을 만든 뒤 바꾸면 redis-py 8이 RESP3 기준으로 켠 기능과 어긋나 연결이 깨진다.
-        parts = urlsplit(url)
-        query = [
-            (name, value)
-            for name, value in parse_qsl(parts.query, keep_blank_values=True)
-            if name not in cls._REQUIRED_OPTIONS and name not in cls._DEFAULTED_OPTIONS
-        ]
+        # 풀을 만든 뒤 옵션을 바꾸면 redis-py 8이 RESP3 기준으로 켠 기능과 어긋나 연결이 깨지므로, 만들 때 정한 값으로 만든다.
         options = {
             name: value
             for name, value in kwargs.items()
             if name not in cls._DEFAULTED_OPTIONS
         }
         redis = Redis.from_url(
-            urlunsplit(parts._replace(query=urlencode(query))),
+            RedisUrl.without_options(
+                url, {*cls._REQUIRED_OPTIONS, *cls._DEFAULTED_OPTIONS}
+            ),
             **{**options, **cls._REQUIRED_OPTIONS},
         )
         try:

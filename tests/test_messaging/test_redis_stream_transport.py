@@ -446,3 +446,18 @@ def test_reject_after_release_leaves_dlq_empty(redis_client, make_message):
     transport.reject(delivery)
 
     assert redis_client.entries(Address.dlq(GROUP)) == []
+
+
+# redis-py는 명령을 보낼 때 접속하므로 서버 없이 확인할 수 있다.
+def test_from_url_keeps_unix_socket_path():
+    client = RedisStreamClient.from_url(
+        "unix:///tmp/redis.sock?db=2&decode_responses=false&protocol=3"
+    )
+    try:
+        connection = client._redis.get_connection_kwargs()
+        assert connection["path"] == "/tmp/redis.sock"
+        assert connection["db"] == 2
+        assert connection["decode_responses"] is True
+        assert str(connection["protocol"]) == "2"
+    finally:
+        client.close()
