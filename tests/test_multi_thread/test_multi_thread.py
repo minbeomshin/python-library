@@ -1,8 +1,8 @@
 import time
 
 from python_library.job.job import IJob
-from python_library.thread.multi_thread_manager import MultiThreadManager
 from python_library.thread.queue_thread import QueueThread
+from python_library.thread.queue_thread_manager import QueueThreadManager
 
 
 class TestJob(IJob):
@@ -38,7 +38,7 @@ class TestWorkerThread(QueueThread):
             pass
 
 
-class TestMultiThreadManager(MultiThreadManager):
+class TestMultiThreadManager(QueueThreadManager):
     def __init__(self):
         super().__init__()
         pass

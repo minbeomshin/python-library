@@ -1,21 +1,23 @@
-from python_library.job_queue.job_queue import IJobQueue, JobQueue
-from python_library.thread.queue_thread import IQueueThread, QueueThread
+from python_library.thread.queue_thread import IQueueThread
+from python_library.thread.thread import IThread, abThread
 
 
-class MultiThreadManager[T](QueueThread[T]):
+class MultiThreadManager(abThread):
+    """여러 스레드를 함께 시작하고 정지한다. 공유 큐가 필요하면 ``QueueThreadManager``를 쓴다."""
+
     def __init__(self, name: str | None = None) -> None:
         super().__init__(name=name)
+        self._threads: list[IThread] = []
 
-        self._threads: list[IQueueThread[T]] = list()
+    def append(self, thread: IThread) -> None:
+        # 큐 없이 시작하면 스레드가 큐를 처음 쓸 때에야 실패하므로 여기서 막는다
+        if isinstance(thread, IQueueThread):
+            raise TypeError(
+                f"{thread.name} needs shared queues, use QueueThreadManager"
+            )
+        self._add_thread(thread)
 
-        self._shared_job_queue: IJobQueue[T] = JobQueue[T]()
-        self._shared_queue: dict[str, IJobQueue[T]] = dict()
-
-        self._allocate_shared_queue()
-
-    def append(self, thread: IQueueThread[T]) -> None:
-        thread.set_shared_job_queue(self._shared_job_queue)
-        thread.set_shared_queue(self._shared_queue)
+    def _add_thread(self, thread: IThread) -> None:
         self._threads.append(thread)
 
     def run(self) -> None:
