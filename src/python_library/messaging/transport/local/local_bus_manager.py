@@ -21,4 +21,5 @@ class LocalBusManager(BaseManager):
         "release",
         "discard",
         "dead_letter",
+        "delete_address",
     )

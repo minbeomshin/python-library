@@ -35,6 +35,8 @@ class RedisStreamClient(IStreamClient):
     DEFAULT_RETENTION: ClassVar[timedelta] = timedelta(days=1)
     # fetch가 주소마다 이 간격에 한 번만 trim한다. 보존 기간이 길어 자주 지울 필요가 없고, 그룹 수만큼 XPENDING을 부르므로 매번 하지 않는다.
     TRIM_INTERVAL: ClassVar[timedelta] = timedelta(minutes=1)
+    # 그룹을 만든 직후에 주소가 다시 지워질 수 있어(여러 곳에서 delete_address를 부를 때) 이 횟수까지 다시 만든다.
+    MAX_GROUP_CREATIONS: ClassVar[int] = 5
     # 그룹 없이 읽는 소비자(inbox, inst 주소)도 Redis에서는 그룹이 있어야 ack와 재시작 복구를 할 수 있어 이 이름으로 읽는다.
     UNGROUPED: ClassVar[str] = "__ungrouped__"
     # release한 항목은 이 이름의 소비자로 넘겨 둔다. 받았던 전달로 다시 touch·release·reject하면 소유자가 달라 무시된다.
@@ -422,6 +424,24 @@ return redis.call('XTRIM', key, 'MINID', string.format('%d-%d', min_ms, min_seq)
             extra_args=[item for pair in fields.items() for item in pair],
         )
 
+    def delete_address(self, address: str) -> None:
+        # 그룹과 PEL은 스트림 키에 들어 있어 함께 사라진다. 긴 스트림을 지우는 동안 서버를 막지 않도록 DEL 대신 UNLINK를 쓴다.
+        key = self._key(address)
+        self._redis.unlink(key)
+        with self._trim_lock:
+            self._trimmed_at.pop(address, None)
+        with self._scan_lock:
+            self._scan_started = {
+                scan_key: started
+                for scan_key, started in self._scan_started.items()
+                if scan_key[0] != key
+            }
+            self._scan_cursors = {
+                scan_key: cursor
+                for scan_key, cursor in self._scan_cursors.items()
+                if scan_key[0] != key
+            }
+
     def _read_new(
         self,
         address: str,
@@ -629,17 +649,21 @@ return redis.call('XTRIM', key, 'MINID', string.format('%d-%d', min_ms, min_seq)
     ) -> T:
         # 그룹은 처음 읽을 때 만든다. 스트림이 지워져 그룹이 없어진 경우에도 같은 방법으로 다시 만든다.
         # Redis 7.0은 블로킹 읽기 중에 스트림이나 그룹이 지워지면 NOGROUP 대신 UNBLOCKED로 알린다.
-        try:
-            return call()
-        except ResponseError as error:
-            # 6.2는 스크립트 안의 오류 앞에 "ERR Error running script"를 붙이므로 포함 여부로 본다.
-            if not any(code in str(error) for code in ("NOGROUP", "UNBLOCKED")):
-                raise
-        try:
-            # 0부터 만들어야 그룹이 생기기 전에 보낸 메시지도 받는다. 스트림은 남고 그룹만 지워졌어도 새 그룹으로 보고
-            # 남은 항목을 처음부터 다시 받는다(계약의 "새 그룹은 처음부터"와 같다. 받는 쪽은 봉투 id로 중복을 거른다).
-            self._redis.xgroup_create(key, self._group(group), id="0", mkstream=True)
-        except ResponseError as error:
-            if "BUSYGROUP" not in str(error):
-                raise
-        return (call if retry is None else retry)()
+        for _ in range(self.MAX_GROUP_CREATIONS):
+            try:
+                return call()
+            except ResponseError as error:
+                # 6.2는 스크립트 안의 오류 앞에 "ERR Error running script"를 붙이므로 포함 여부로 본다.
+                if not any(code in str(error) for code in ("NOGROUP", "UNBLOCKED")):
+                    raise
+            try:
+                # 0부터 만들어야 그룹이 생기기 전에 보낸 메시지도 받는다. 스트림은 남고 그룹만 지워졌어도 새 그룹으로 보고
+                # 남은 항목을 처음부터 다시 받는다(계약의 "새 그룹은 처음부터"와 같다. 받는 쪽은 봉투 id로 중복을 거른다).
+                self._redis.xgroup_create(
+                    key, self._group(group), id="0", mkstream=True
+                )
+            except ResponseError as error:
+                if "BUSYGROUP" not in str(error):
+                    raise
+            call = call if retry is None else retry
+        return call()

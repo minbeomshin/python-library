@@ -82,3 +82,10 @@ class IStreamClient(ABC):
         fields: Mapping[str, str],
     ) -> None:
         """``fields``를 ``dlq_address``에 추가하고 원본은 처리 완료로 표시한다."""
+
+    @abstractmethod
+    def delete_address(self, address: str) -> None:
+        """주소의 항목과 모든 그룹의 상태, 클라이언트가 그 주소에 대해 들고 있는 상태를 지운다. 없는 주소여도 오류가 나지 않는다.
+
+        기다리고 있던 ``fetch``는 끝내지 않는다. 그룹을 다시 만들고, 지운 뒤에 온 항목을 받는다.
+        """

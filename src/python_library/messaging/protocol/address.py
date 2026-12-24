@@ -7,6 +7,7 @@ class Address:
     EVENT_PREFIX: ClassVar[str] = "evt."
     COMMAND_PREFIX: ClassVar[str] = "cmd."
     INSTANCE_PREFIX: ClassVar[str] = "inst."
+    SESSION_PREFIX: ClassVar[str] = "session."
     INBOX_PREFIX: ClassVar[str] = "inbox."
     DLQ_PREFIX: ClassVar[str] = "dlq."
     SYSTEM_PREFIX: ClassVar[str] = "sys."
@@ -22,6 +23,11 @@ class Address:
     @classmethod
     def instance(cls, instance_id: str) -> str:
         return cls.INSTANCE_PREFIX + instance_id
+
+    @classmethod
+    def session(cls, session_id: str) -> str:
+        """세션을 맡은 인스턴스만 읽는 주소. 세션이 끝나면 ``ITransport.delete_address()``로 지운다."""
+        return cls.SESSION_PREFIX + session_id
 
     @classmethod
     def inbox(cls, instance_id: str) -> str:

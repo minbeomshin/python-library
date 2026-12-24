@@ -461,3 +461,32 @@ def test_from_url_keeps_unix_socket_path():
         assert str(connection["protocol"]) == "2"
     finally:
         client.close()
+
+
+class _DeletedAfterGroupCreationRedis(Redis):
+    remaining_deletes = 2
+
+    def xgroup_create(self, name, *args, **kwargs):
+        reply = super().xgroup_create(name, *args, **kwargs)
+        if self.remaining_deletes > 0:
+            self.remaining_deletes -= 1
+            self.unlink(name)
+        return reply
+
+
+def test_receive_survives_address_deleted_right_after_group_creation(
+    redis_url, redis_prefix, make_message
+):
+    with _DeletedAfterGroupCreationRedis.from_url(
+        redis_url, decode_responses=True, protocol=2
+    ) as redis:
+        client = RedisStreamClient(redis, key_prefix=redis_prefix)
+        transport = _transport(client, "greeter/host-a/0")
+
+        assert transport.receive(ADDRESS, GROUP, 10, NO_WAIT) == []
+
+        message = make_message()
+        transport.send(ADDRESS, message)
+        assert _ids(transport.receive(ADDRESS, GROUP, 10, NO_WAIT)) == [
+            message.envelope.id
+        ]

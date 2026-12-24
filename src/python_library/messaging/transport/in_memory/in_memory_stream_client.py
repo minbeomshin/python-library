@@ -62,9 +62,7 @@ class InMemoryStreamClient(IStreamClient):
         self._conditions: dict[str, threading.Condition] = {}
         self._streams: dict[str, dict[int, _Entry]] = {}
         self._entry_ids: dict[str, list[int]] = {}
-        self._groups: dict[tuple[str, str | None], _Group] = {}
-        # trim_all이 주소마다 그 주소의 그룹을 찾으므로 _groups 전체를 훑지 않게 주소별로도 둔다.
-        self._address_groups: dict[str, list[_Group]] = {}
+        self._groups: dict[str, dict[str | None, _Group]] = {}
         self._trimmed_at: dict[str, float] = {}
         self._last_id = 0
 
@@ -109,14 +107,20 @@ class InMemoryStreamClient(IStreamClient):
     ) -> list[StreamEntry]:
         deadline = time.monotonic() + wait.total_seconds()
         with self._lock:
-            condition = self._condition(address)
-            state = self._group(address, group)
+            first_state = self._group(address, group)
             while True:
+                # 기다리는 사이에 주소가 지워지면 조건 변수와 그룹이 새로 생기므로 깨어날 때마다 다시 찾는다.
+                condition = self._condition(address)
+                state = self._group(address, group)
                 taken = self._take(address, state, consumer, max_count, claim_idle)
                 remaining = deadline - time.monotonic()
                 if taken or remaining <= 0:
                     # 읽은 뒤에 자른다. 먼저 자르면 주소를 처음 읽는 그룹이 받을 항목을, 다른 그룹이 처리를 마쳤다고 지울 수 있다.
                     self._trim_if_due(address)
+                    # 기다리는 사이에 지워진 주소에 그 뒤로 아무것도 오지 않았으면, 이 fetch가 다시 만든 상태를 남기지 않는다.
+                    # LOCAL 버스에서는 클라이언트가 죽어도 서버의 대기가 남아 있어, 지운 주소를 되살릴 수 있다.
+                    if state is not first_state and address not in self._streams:
+                        self._forget(address)
                     return taken
                 # 시간이 지나 넘겨받을 수 있게 된 메시지는 append가 깨워 주지 않으므로 그 시점까지만 기다린다.
                 # 가짜 시계는 실제 시간이 흘러도 움직이지 않아 그 시점이 오지 않으므로, 실제 시계일 때만 대기를 줄인다.
@@ -152,7 +156,10 @@ class InMemoryStreamClient(IStreamClient):
 
     def acknowledge(self, address: str, group: str | None, entry_id: str) -> None:
         with self._lock:
-            self._group(address, group).pending.pop(int(entry_id), None)
+            # 지운 주소의 전달을 늦게 ack해도 그룹이 다시 생기지 않도록 있는 그룹만 찾는다.
+            state = self._groups.get(address, {}).get(group)
+            if state is not None:
+                state.pending.pop(int(entry_id), None)
 
     def touch(
         self, address: str, group: str | None, entry_id: str, delivery_count: int
@@ -195,6 +202,20 @@ class InMemoryStreamClient(IStreamClient):
             self._append(dlq_address, fields)
             del self._group(address, group).pending[int(entry_id)]
 
+    def delete_address(self, address: str) -> None:
+        with self._lock:
+            self._forget(address)
+
+    def _forget(self, address: str) -> None:
+        self._streams.pop(address, None)
+        self._entry_ids.pop(address, None)
+        self._groups.pop(address, None)
+        self._trimmed_at.pop(address, None)
+        # 기다리던 fetch가 버린 조건 변수에 남지 않도록 깨워서 새 조건 변수로 옮겨 가게 한다.
+        condition = self._conditions.pop(address, None)
+        if condition is not None:
+            condition.notify_all()
+
     def _append(self, address: str, fields: Mapping[str, str]) -> None:
         self._last_id += 1
         self._streams.setdefault(address, {})[self._last_id] = _Entry(
@@ -210,17 +231,14 @@ class InMemoryStreamClient(IStreamClient):
         return condition
 
     def _group(self, address: str, group: str | None) -> _Group:
-        state = self._groups.get((address, group))
-        if state is None:
-            state = self._groups[(address, group)] = _Group()
-            self._address_groups.setdefault(address, []).append(state)
-        return state
+        return self._groups.setdefault(address, {}).setdefault(group, _Group())
 
     def _current(
         self, address: str, group: str | None, entry_id: int, delivery_count: int
     ) -> _Pending | None:
         # release한 전달은 이미 그룹에 돌려준 것이므로, 그 뒤의 touch, release, reject는 아무것도 하지 않는다.
-        pending = self._group(address, group).pending.get(entry_id)
+        state = self._groups.get(address, {}).get(group)
+        pending = None if state is None else state.pending.get(entry_id)
         if (
             pending is None
             or pending.delivery_count != delivery_count
@@ -281,7 +299,7 @@ class InMemoryStreamClient(IStreamClient):
     def _trim(self, address: str) -> int:
         if self._retention is None or Address.is_dlq(address):
             return 0
-        groups = self._address_groups.get(address, [])
+        groups = self._groups.get(address, {}).values()
         # 그룹이 없으면 아직 아무도 읽지 않은 주소다. 서비스가 뜨기 전에 보낸 메시지를 지우지 않는다.
         if not groups:
             return 0
