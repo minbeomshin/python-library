@@ -18,6 +18,17 @@
 
 `MultiProcessManager.append()`에 `QueueProcess`를 넣으면 `TypeError`가 난다. `MultiProcessManager`는 이제 `multiprocessing.Manager()` 서버 프로세스를 띄우지 않는다.
 
+#### thread: 공유 큐를 `QueueThreadManager[T]`로 분리 (#112)
+
+`MultiThreadManager`는 스레드를 시작하고 정지하는 일만 하고, 타입 인자와 공유 큐 메서드를 없앴다. 공유 큐는 하위 클래스 `QueueThreadManager[T]`가 맡으며 메서드 이름과 시그니처는 그대로다. 두 매니저 모두 공유 큐를 쓰지 않는 `abThread`도 받는다.
+
+| 4.x | 다음 버전 |
+|---|---|
+| 공유 큐를 쓰는 `MultiThreadManager[T]` | `QueueThreadManager[T]` (`python_library.thread.queue_thread_manager`) |
+| 공유 큐를 쓰지 않지만 `append()`하려고 `QueueThread`를 상속한 스레드 | `abThread`를 상속하고 `MultiThreadManager`에 넣는다 |
+
+`MultiThreadManager.append()`에 `QueueThread`를 넣으면 `TypeError`가 난다. 매니저는 더 이상 `QueueThread`가 아니므로, 다른 매니저에 넣어도 상위 매니저의 공유 큐를 받지 않고 `set_shared_job_queue()`·`set_shared_queue()`도 없다.
+
 ## 4.0.0 - 2026-12-22
 
 v3.2.0 이후의 변경이다. 3.3.0과 3.4.0은 `pyproject.toml`에서만 올렸고 태그로 배포하지 않았으므로 이 버전에 함께 적는다.

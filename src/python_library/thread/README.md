@@ -9,9 +9,10 @@
 threading.Thread
 └── abThread (ABC)              # 스레드 기본 추상 클래스
     ├── abThreading (ABC)       # 반복 실행 스레드 (stop 신호까지 루프)
-    └── QueueThread (ABC)       # 공유 큐를 사용하는 작업 스레드
-        ├── QueueThreading      # 반복 실행 + 공유 큐
-        └── MultiThreadManager  # 여러 QueueThread를 묶어서 관리
+    ├── QueueThread (ABC)       # 공유 큐를 사용하는 작업 스레드
+    │   └── QueueThreading      # 반복 실행 + 공유 큐
+    └── MultiThreadManager      # 여러 스레드를 함께 시작·정지
+        └── QueueThreadManager  # 공유 큐를 만들어 QueueThread에 연결
 ```
 
 ---
@@ -51,14 +52,14 @@ class MyWorkerThread(QueueThread):
             job.execute()
 ```
 
-### 3. 매니저 (MultiThreadManager)
+### 3. 매니저 (QueueThreadManager)
 
-워커 스레드를 묶어 관리한다. `action()`에서 매니저 자신의 큐를 소비하거나 다른 로직을 수행한다.
+워커 스레드를 묶어 관리한다. `action()`에서 매니저 자신의 큐를 소비하거나 다른 로직을 수행한다. 공유 큐가 필요 없으면 `MultiThreadManager`를 쓴다([매니저 고르기](#매니저-고르기)).
 
 ```python
-from python_library.thread.multi_thread_manager import MultiThreadManager
+from python_library.thread.queue_thread_manager import QueueThreadManager
 
-class MyManager(MultiThreadManager):
+class MyManager(QueueThreadManager):
     def action(self) -> None:
         while not self.is_stop():
             job = self.pop_shared_queue(self.name, timeout=1)
@@ -115,9 +116,16 @@ while True:
 | 공용 큐 | `push_shared_job_queue(job)` | 모든 스레드가 경쟁적으로 소비 |
 | 이름 지정 큐 | `push_shared_queue("이름", job)` | 특정 스레드에만 전달 |
 
-### MultiThreadManager
+### 매니저 고르기
 
-`QueueThread`를 상속하므로 그 자체도 스레드로 동작한다.
+| | MultiThreadManager | QueueThreadManager[T] |
+|---|---|---|
+| 하는 일 | 스레드 시작·정지 | 시작·정지 + 공유 큐 |
+| `append()`할 수 있는 스레드 | `abThread` (`QueueThread`를 넣으면 `TypeError`) | `abThread`, `QueueThread` |
+
+`T`는 공유 큐에 넣는 아이템의 타입이다. 공용 큐와 이름 지정 큐가 모두 같은 `T`를 쓴다.
+
+두 매니저 모두 `abThread`를 상속하므로 그 자체도 스레드로 동작한다. 매니저를 다른 매니저에 넣을 수 있지만 공유 큐는 이어지지 않는다.
 `start()` 호출 시 하위 스레드들을 모두 시작하고, `action()`을 실행한 후 `join()`으로 완료를 기다린다.
 
 ### stop 전파

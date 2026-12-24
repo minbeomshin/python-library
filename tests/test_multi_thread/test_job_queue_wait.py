@@ -2,8 +2,8 @@ import threading
 import time
 
 from python_library.job_queue.job_queue import JobQueue
-from python_library.thread.multi_thread_manager import MultiThreadManager
 from python_library.thread.queue_thread import QueueThread
+from python_library.thread.queue_thread_manager import QueueThreadManager
 
 
 def test_waiting_pop_wakes_on_append():
@@ -46,7 +46,7 @@ class NamedWorker(QueueThread[str]):
 
 
 def test_same_name_threads_share_one_queue():
-    manager: MultiThreadManager[str] = MultiThreadManager()
+    manager: QueueThreadManager[str] = QueueThreadManager()
     worker1 = NamedWorker(name="worker")
     worker2 = NamedWorker(name="worker")
 
@@ -64,7 +64,7 @@ class WaitingWorker(QueueThread[str]):
 
 
 def test_manager_stop_ends_waiting_worker_within_timeout():
-    manager: MultiThreadManager[str] = MultiThreadManager()
+    manager: QueueThreadManager[str] = QueueThreadManager()
     worker = WaitingWorker()
     manager.append(worker)
 
