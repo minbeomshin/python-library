@@ -29,10 +29,6 @@ def test_child_start_failure_is_raised_to_caller(forkserver: None):
 
         assert manager.ident is None
     finally:
-        # shutdown()은 매니저 스레드가 없으면 하위 프로세스를 기다리지 않으므로,
-        # Manager 서버가 꺼지기 전에 앞서 시작한 프로세스를 거둔다
-        manager.stop()
-        started.join(timeout=10)
         manager.shutdown(timeout=10)
 
     assert started.exitcode == 0

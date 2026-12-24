@@ -29,6 +29,26 @@
 
 `MultiThreadManager.append()`에 `QueueThread`를 넣으면 `TypeError`가 난다. 매니저는 더 이상 `QueueThread`가 아니므로, 다른 매니저에 넣어도 상위 매니저의 공유 큐를 받지 않고 `set_shared_job_queue()`·`set_shared_queue()`도 없다.
 
+#### process: 매니저가 하위 프로세스를 항상 감시 (#108)
+
+감시 스레드가 하위 프로세스의 종료 상태를 0.1초마다 읽는다. 그래서 다음이 바뀐다.
+
+| 4.x | 다음 버전 |
+|---|---|
+| `start()` 뒤나 매니저의 `action()` 안에서 `append()` | `RuntimeError`. `start()` 전에 모두 넣는다 |
+| `multiprocessing.Process`가 아닌 `IProcess` 구현 | `start()`가 `TypeError`를 던진다. `abProcess`를 상속한다 |
+| 매니저의 `action()`에서 하위 프로세스의 `is_alive()`·`is_running()`·`exitcode`·`join()` 사용 | 정상 종료가 255로 읽힐 수 있으므로 쓰지 않는다. `manager.join()`으로 기다린다 |
+| `start()`가 실패한 매니저를 다시 `start()` | `RuntimeError`. `shutdown()`하고 새로 만든다 |
+| fork·spawn에서 `SIGCHLD`를 무시하거나 `os.waitpid(-1, ...)`로 자식을 먼저 거두는 프로그램 | 종료 상태를 읽지 못해 `manager.join()`이 끝나지 않는다. 매니저를 쓰는 동안에는 둘 다 하지 않는다 |
+
+### 추가
+
+- process: `on_abnormal_exit()`를 오버라이드하면 하위 프로세스의 비정상 종료를 이름과 `exitcode`로 알린다 (#108)
+
+### 변경
+
+- process: `action()` 예외로 매니저 스레드가 먼저 끝나도 `shutdown()`이 남은 하위 프로세스를 기다리고, 끝나지 않으면 terminate한다 (#108)
+
 ## 4.0.0 - 2026-12-22
 
 v3.2.0 이후의 변경이다. 3.3.0과 3.4.0은 `pyproject.toml`에서만 올렸고 태그로 배포하지 않았으므로 이 버전에 함께 적는다.
