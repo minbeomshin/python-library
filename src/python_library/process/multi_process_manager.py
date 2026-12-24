@@ -50,6 +50,9 @@ class MultiProcessManager(abThread):
                 raise TypeError(
                     f"manager requires multiprocessing.Process, got {type(process).__name__}"
                 )
+            # 매니저가 띄우지 않은 프로세스를 shutdown()이 terminate하지 않게 한다
+            if self._is_launched(process):
+                raise RuntimeError(f"{process.name} is already started")
             targets.append(process)
 
         self._is_start_requested = True
@@ -62,11 +65,23 @@ class MultiProcessManager(abThread):
     def _start_processes(self, processes: list[BaseProcess]) -> None:
         try:
             for process in processes:
-                process.start()
-                self._monitor.append(process)
+                try:
+                    process.start()
+                finally:
+                    # start()를 오버라이드한 쪽이 프로세스를 띄운 뒤 예외를 내도 거둘 수 있게 한다
+                    if self._is_launched(process):
+                        self._monitor.append(process)
         finally:
             # 도중에 실패해도 앞서 시작한 것을 shutdown()으로 거둘 수 있게 감시한다
             self._start_monitor()
+
+    @staticmethod
+    def _is_launched(process: BaseProcess) -> bool:
+        try:
+            return process.pid is not None
+        except ValueError:
+            # close()한 프로세스다. start() 안에서 close()했어도 감시에 넘겨야 끝난 것으로 기록되어 stop()이 건너뛴다
+            return True
 
     def _start_monitor(self) -> None:
         try:
@@ -100,6 +115,7 @@ class MultiProcessManager(abThread):
 
         감시 스레드에서 불리므로 이 안에서 ``shutdown()``이나 매니저의 ``join()``을 부르지 않는다.
         ``exitcode``가 0이거나 매니저에 ``stop()``·``shutdown()``을 부른 뒤의 종료는 알리지 않는다.
+        ``exitcode`` 255는 종료 상태를 읽지 못한 것일 수 있어, 정상 종료했거나 아직 실행 중일 수도 있다.
         """
 
     ##########################################################################

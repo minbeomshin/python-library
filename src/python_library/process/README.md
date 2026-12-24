@@ -166,7 +166,7 @@ Python 3.14부터 macOS를 제외한 POSIX(Linux 등)의 multiprocessing 기본 
 ### 시작 (start)
 
 `manager.start()`는 호출한 스레드에서 하위 프로세스를 `append()`한 순서대로 시작한 뒤 매니저 스레드를 시작한다.
-하위 프로세스 시작이 실패하면(예: forkserver·spawn에서 pickle할 수 없는 속성) 그 예외가 `manager.start()`를 부른 쪽으로 던져지고 매니저 스레드는 시작하지 않는다. 이 예외는 매니저의 `on_exception()`을 거치지 않는다. `start()`는 한 번만 부를 수 있고, 실패한 뒤에 다시 불러도 `RuntimeError`가 난다.
+하위 프로세스 시작이 실패하면(예: forkserver·spawn에서 pickle할 수 없는 속성) 그 예외가 `manager.start()`를 부른 쪽으로 던져지고 매니저 스레드는 시작하지 않는다. 이 예외는 매니저의 `on_exception()`을 거치지 않는다. `start()`는 한 번만 부를 수 있고, 실패한 뒤에 다시 불러도 `RuntimeError`가 난다. 이미 시작한 프로세스가 들어 있으면 아무것도 시작하지 않고 `RuntimeError`를 던진다.
 앞서 시작한 하위 프로세스는 자동으로 정리하지 않으므로 `shutdown()`으로 정리한다. 시작 실패는 코드를 고쳐야 하는 오류이므로 원인을 고친 뒤 다시 실행한다.
 
 ### 종료 (shutdown)

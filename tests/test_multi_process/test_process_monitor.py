@@ -25,6 +25,26 @@ class StubbornProcess(abProcess):
         time.sleep(60)
 
 
+class FailsAfterStartProcess(StubbornProcess):
+    def start(self) -> None:
+        super().start()
+        raise OSError("failed after start")
+
+
+class ClosesAfterStartProcess(StubbornProcess):
+    def __init__(self, error: Exception | None) -> None:
+        super().__init__()
+        self._error = error
+
+    def start(self) -> None:
+        super().start()
+        self.terminate()
+        self.join()
+        self.close()
+        if self._error is not None:
+            raise self._error
+
+
 def _is_running(pid: int) -> bool:
     # 부모인 forkserver가 죽어 거둘 프로세스가 없으면 좀비로 남을 수 있으므로 os.kill(pid, 0)로는 알 수 없다
     try:
@@ -119,6 +139,72 @@ def test_append_after_start_is_rejected(forkserver: None):
             manager.append(IdleProcess())
     finally:
         manager.shutdown(timeout=10)
+
+
+def test_process_failing_after_its_start_is_cleaned_up_by_shutdown(forkserver: None):
+    manager = RecordingManager()
+    process = FailsAfterStartProcess()
+    manager.append(process)
+
+    try:
+        with pytest.raises(OSError, match="failed after start"):
+            manager.start()
+        manager.shutdown(timeout=1)
+
+        assert process.exitcode == -signal.SIGTERM
+    finally:
+        if process.pid is not None and _is_running(process.pid):
+            process.kill()
+
+
+def test_already_started_process_is_rejected_and_left_running(forkserver: None):
+    manager = RecordingManager()
+    other, running = IdleProcess(), StubbornProcess()
+    running.start()
+    manager.append(other)
+    manager.append(running)
+
+    try:
+        with pytest.raises(RuntimeError, match="already started"):
+            manager.start()
+        manager.shutdown(timeout=0.5)
+
+        assert other.pid is None
+        assert running.is_alive()
+    finally:
+        manager.shutdown(timeout=10)
+        running.terminate()
+        running.join(timeout=10)
+
+
+def test_start_error_is_kept_when_process_closed_itself(forkserver: None):
+    manager = RecordingManager()
+    manager.append(ClosesAfterStartProcess(OSError("failed after start")))
+
+    try:
+        with pytest.raises(OSError, match="failed after start"):
+            manager.start()
+    finally:
+        manager.shutdown(timeout=10)
+
+
+def test_process_closed_in_its_start_does_not_block_others(forkserver: None):
+    manager = RecordingManager()
+    closed, other = ClosesAfterStartProcess(None), IdleProcess()
+    manager.append(closed)
+    manager.append(other)
+
+    try:
+        manager.start()
+        # 끝난 것으로 기록되지 않으면 stop()이 죽은 프로세스의 Event 잠금을 기다리다 멈출 수 있다
+        deadline = time.monotonic() + 10
+        while not manager._monitor.has_exited(closed) and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert manager._monitor.has_exited(closed)
+    finally:
+        manager.shutdown(timeout=10)
+
+    assert other.exitcode == 0
 
 
 def test_processes_are_terminated_when_monitor_cannot_start(
