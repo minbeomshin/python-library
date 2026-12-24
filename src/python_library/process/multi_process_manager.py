@@ -1,4 +1,9 @@
+import threading
+import time
+from multiprocessing.process import BaseProcess
+
 from python_library.process.process import IProcess
+from python_library.process.process_monitor import ProcessMonitor
 from python_library.process.queue_process import IQueueProcess
 from python_library.thread.thread import abThread
 
@@ -9,6 +14,9 @@ class MultiProcessManager(abThread):
     def __init__(self) -> None:
         super().__init__()
         self._process_list: list[IProcess] = []
+        self._monitor = ProcessMonitor(self._forward_abnormal_exit)
+        self._is_start_requested = False
+        self._start_finished = threading.Event()
 
     def append(self, process: IProcess) -> None:
         # 큐 없이 시작하면 자식 프로세스가 큐를 처음 쓸 때에야 실패하므로 여기서 막는다
@@ -16,6 +24,11 @@ class MultiProcessManager(abThread):
             raise TypeError(
                 f"{process.name} needs shared queues, use QueueProcessManager"
             )
+        self._add_process(process)
+
+    def _add_process(self, process: IProcess) -> None:
+        if self._is_start_requested:
+            raise RuntimeError("cannot append a process after start()")
         self._process_list.append(process)
 
     ##########################################################################
@@ -24,22 +37,50 @@ class MultiProcessManager(abThread):
         """하위 프로세스를 호출한 스레드에서 시작한 뒤 매니저 스레드를 시작한다.
 
         하위 프로세스 시작이 실패하면 그 예외가 호출한 쪽으로 던져지고 매니저 스레드는 시작하지 않는다.
+        앞서 시작한 것은 그대로 두므로 ``shutdown()``으로 정리한다.
         """
-        # Thread.start()의 중복 시작 검사보다 하위 프로세스 시작이 먼저 오므로 여기서 먼저 막는다
-        if self.ident is not None:
-            raise RuntimeError("threads can only be started once")
+        # 다시 시작하면 감시 스레드가 바뀌어 이미 실행 중인 프로세스를 놓친다
+        if self._is_start_requested:
+            raise RuntimeError("manager can only be started once")
 
+        targets: list[BaseProcess] = []
         for process in self._process_list:
-            process.start()
+            # 감시에 쓰는 exitcode는 IProcess에 없는 multiprocessing.Process의 속성이다
+            if not isinstance(process, BaseProcess):
+                raise TypeError(
+                    f"manager requires multiprocessing.Process, got {type(process).__name__}"
+                )
+            targets.append(process)
 
-        super().start()
+        self._is_start_requested = True
+        try:
+            self._start_processes(targets)
+            super().start()
+        finally:
+            self._start_finished.set()
+
+    def _start_processes(self, processes: list[BaseProcess]) -> None:
+        try:
+            for process in processes:
+                process.start()
+                self._monitor.append(process)
+        finally:
+            # 도중에 실패해도 앞서 시작한 것을 shutdown()으로 거둘 수 있게 감시한다
+            self._start_monitor()
+
+    def _start_monitor(self) -> None:
+        try:
+            self._monitor.start()
+        except RuntimeError:
+            # 스레드 수 한도 등으로 감시할 수 없으면 거둘 방법이 없으므로 프로세스를 남기지 않는다
+            self._terminate_processes()
+            raise
 
     def run(self) -> None:
         try:
             self.action()
-
-            for process in self._process_list:
-                process.join()
+            # 종료 상태는 감시 스레드만 읽어야 하므로 프로세스를 직접 join하지 않는다
+            self._monitor.join()
 
         except Exception as e:
             self.on_exception(e)
@@ -47,27 +88,64 @@ class MultiProcessManager(abThread):
     def action(self) -> None:
         pass
 
-    def stop(self):
+    ##########################################################################
+
+    def _forward_abnormal_exit(self, process_name: str, exitcode: int) -> None:
+        # 감시는 매니저 스레드보다 먼저 시작하므로, on_abnormal_exit()가 시작 전의 매니저를 보지 않게 기다린다
+        self._start_finished.wait()
+        self.on_abnormal_exit(process_name, exitcode)
+
+    def on_abnormal_exit(self, process_name: str, exitcode: int) -> None:
+        """하위 프로세스가 비정상 종료하면 불린다. 알림이 필요하면 오버라이드한다.
+
+        감시 스레드에서 불리므로 이 안에서 ``shutdown()``이나 매니저의 ``join()``을 부르지 않는다.
+        ``exitcode``가 0이거나 매니저에 ``stop()``·``shutdown()``을 부른 뒤의 종료는 알리지 않는다.
+        """
+
+    ##########################################################################
+
+    def stop(self) -> None:
+        # 정지 신호를 받은 프로세스의 종료를 비정상 종료로 알리지 않도록 신호보다 먼저 끈다
+        self._monitor.mute()
+
         for process in self._process_list:
-            process.stop()
+            # SIGKILL로 죽은 프로세스가 Event의 잠금을 쥔 채 끝났으면 process.stop()이 영영 기다린다
+            if not self._monitor.has_exited(process):
+                process.stop()
 
         super().stop()
 
     def shutdown(self, timeout: float = 10.0) -> None:
         """하위 프로세스에 정지를 알리고 끝나기를 기다린다.
 
-        ``stop()``으로 정지를 알리고 매니저 스레드가 하위 프로세스를 거두기를 최대 ``timeout``초 기다린다.
-        그때까지 매니저 스레드가 끝나지 않으면 하위 프로세스에 ``terminate()``를 보내고 최대 ``timeout``초 더 기다린다.
-        매니저 스레드가 이미 끝났거나 시작하지 않았으면 하위 프로세스를 기다리거나 terminate하지 않는다.
-        매니저 스레드 밖에서 부른다. 여러 번 불러도 된다.
+        ``stop()``으로 정지를 알리고 매니저 스레드와 하위 프로세스가 끝나기를 최대 ``timeout``초 기다린다.
+        그때까지 끝나지 않으면 하위 프로세스에 ``terminate()``를 보내고 최대 ``timeout``초 더 기다린다.
+        매니저의 ``start()`` 없이 직접 시작한 하위 프로세스는 기다리거나 terminate하지 않는다.
+        매니저 스레드와 ``on_abnormal_exit()`` 밖에서 부른다. 여러 번 불러도 된다.
         """
         self.stop()
-        if self.is_alive():
-            self.join(timeout)
-        if self.is_alive():
-            # 매니저 스레드가 하위 프로세스를 join하는 중이다. is_alive()로 확인하면 forkserver에서
-            # 두 스레드가 종료 상태를 함께 읽어 exitcode가 255로 남으므로 pid로만 고르고 terminate한다.
-            for process in self._process_list:
+        if not self._join_threads(timeout):
+            self._terminate_processes()
+            self._join_threads(timeout)
+
+    def _terminate_processes(self) -> None:
+        self._monitor.mute()
+
+        # is_alive()로 확인하면 forkserver에서 감시 스레드와 종료 상태를 함께 읽어 exitcode가 255로 남으므로
+        # pid로만 고른다
+        for process in self._process_list:
+            try:
                 if process.pid is not None:
                     process.terminate()
+            except ValueError:
+                # close()한 프로세스는 이미 끝났다
+                continue
+
+    def _join_threads(self, timeout: float) -> bool:
+        deadline = time.monotonic() + timeout
+        if self.is_alive():
             self.join(timeout)
+        # action() 예외로 매니저 스레드가 먼저 끝났으면 감시 스레드만 남아 있다
+        if self._monitor.is_alive():
+            self._monitor.join(max(0.0, deadline - time.monotonic()))
+        return not self.is_alive() and not self._monitor.is_alive()

@@ -11,8 +11,10 @@ multiprocessing.Process
     └── QueueProcess            # 공유 큐를 쓰는 프로세스
         └── QueueProcessing     # 반복 실행 + 공유 큐
 
-MultiProcessManager             # 여러 프로세스를 함께 시작·정지 (abThread 상속)
+MultiProcessManager             # 여러 프로세스를 함께 시작·감시·정지 (abThread 상속, 감시는 ProcessMonitor에 맡김)
 └── QueueProcessManager         # 공유 큐를 만들어 QueueProcess에 연결
+
+ProcessMonitor                  # 프로세스의 비정상 종료를 감시 (abThreading 상속)
 ```
 
 ---
@@ -115,7 +117,7 @@ Python 3.14부터 macOS를 제외한 POSIX(Linux 등)의 multiprocessing 기본 
 
 | | MultiProcessManager | QueueProcessManager[T] |
 |---|---|---|
-| 하는 일 | 프로세스 시작·정지 | 시작·정지 + 공유 큐 |
+| 하는 일 | 프로세스 시작·감시·정지 | 시작·감시·정지 + 공유 큐 |
 | `append()`할 수 있는 프로세스 | `abProcess` (`QueueProcess`를 넣으면 `TypeError`) | `abProcess`, `QueueProcess` |
 | `multiprocessing.Manager()` 서버 프로세스 | 띄우지 않는다 | 만들 때 띄운다 |
 
@@ -164,8 +166,8 @@ Python 3.14부터 macOS를 제외한 POSIX(Linux 등)의 multiprocessing 기본 
 ### 시작 (start)
 
 `manager.start()`는 호출한 스레드에서 하위 프로세스를 `append()`한 순서대로 시작한 뒤 매니저 스레드를 시작한다.
-하위 프로세스 시작이 실패하면(예: forkserver·spawn에서 pickle할 수 없는 속성) 그 예외가 `manager.start()`를 부른 쪽으로 던져지고 매니저 스레드는 시작하지 않는다. 이 예외는 매니저의 `on_exception()`을 거치지 않는다.
-앞서 시작한 하위 프로세스는 정리하지 않는다. 시작 실패는 코드를 고쳐야 하는 오류이므로 원인을 고친 뒤 다시 실행한다.
+하위 프로세스 시작이 실패하면(예: forkserver·spawn에서 pickle할 수 없는 속성) 그 예외가 `manager.start()`를 부른 쪽으로 던져지고 매니저 스레드는 시작하지 않는다. 이 예외는 매니저의 `on_exception()`을 거치지 않는다. `start()`는 한 번만 부를 수 있고, 실패한 뒤에 다시 불러도 `RuntimeError`가 난다.
+앞서 시작한 하위 프로세스는 자동으로 정리하지 않으므로 `shutdown()`으로 정리한다. 시작 실패는 코드를 고쳐야 하는 오류이므로 원인을 고친 뒤 다시 실행한다.
 
 ### 종료 (shutdown)
 
@@ -175,11 +177,11 @@ Python 3.14부터 macOS를 제외한 POSIX(Linux 등)의 multiprocessing 기본 
 `shutdown(timeout)`은 다음 순서로 동작한다. 매니저 스레드 밖에서 부르고, 여러 번 불러도 된다.
 
 1. `stop()`으로 매니저와 하위 프로세스에 정지를 알린다.
-2. 매니저 스레드가 하위 프로세스를 거두고 끝나기를 최대 `timeout`초 기다린다.
+2. 매니저 스레드와 하위 프로세스가 끝나기를 최대 `timeout`초 기다린다.
 3. 그때까지 끝나지 않으면 하위 프로세스에 `terminate()`(SIGTERM)를 보내고 최대 `timeout`초 더 기다린다. 여기까지 최대 `2 × timeout`초 걸린다. terminate된 프로세스의 `exitcode`는 `-SIGTERM`이다.
 4. `QueueProcessManager`면 Manager 서버 프로세스를 종료한다. 앞 단계에서 예외가 나도 종료한다. 이후로는 공유 큐를 쓸 수 없다. 서버는 보통 바로 끝나지만, 늦으면 `multiprocessing`이 1초씩 기다리며 terminate·kill하므로 최대 약 2초가 더 걸린다.
 
-2·3번은 매니저 스레드가 살아 있을 때만 한다. `action()` 예외로 매니저 스레드가 먼저 끝났거나, 매니저 스레드를 시작하지 않고 하위 프로세스를 직접 시작했다면, 하위 프로세스는 1번의 정지 신호만 받고 `shutdown()`은 기다리지 않는다(`QueueProcessManager`는 바로 서버를 끈다). SIGTERM 핸들러를 단 하위 프로세스는 3번 뒤에도 살아 있을 수 있고, 남은 non-daemon 프로세스는 인터프리터 종료를 막는다.
+`action()` 예외로 매니저 스레드가 먼저 끝났어도 하위 프로세스가 남아 있으면 2·3번을 한다. `manager.start()`를 부르지 않고 하위 프로세스를 직접 시작했다면, 하위 프로세스는 1번의 정지 신호만 받고 `shutdown()`은 기다리지 않는다(`QueueProcessManager`는 바로 서버를 끈다). SIGTERM 핸들러를 단 하위 프로세스는 3번 뒤에도 살아 있을 수 있고, 남은 non-daemon 프로세스는 인터프리터 종료를 막는다.
 
 Ctrl+C(SIGINT)는 포그라운드 프로세스 그룹 전체에 전달되므로, 하위 프로세스는 `shutdown()`과 무관하게 `KeyboardInterrupt`로 먼저 끝난다.
 
@@ -200,6 +202,73 @@ result = manager.pop_shared_queue(manager.name, timeout=1)  # Manager 서버가 
 manager.shutdown()
 ```
 
+### 비정상 종료 감지 (on_abnormal_exit)
+
+하위 프로세스가 SIGKILL(OOM 등)이나 처리하지 않은 예외로 죽은 것을 알려면 매니저에서 `on_abnormal_exit()`를 오버라이드한다. 죽은 프로세스의 이름과 `exitcode`를 받는다. 시그널로 죽으면 `exitcode`는 `-9`처럼 음수다.
+
+```python
+import threading
+
+
+class WatchingManager(QueueProcessManager):
+    def __init__(self) -> None:
+        super().__init__()
+        self.failed = threading.Event()
+
+    def on_abnormal_exit(self, process_name: str, exitcode: int) -> None:
+        logger.error("process %s died: exitcode=%s", process_name, exitcode)
+        self.failed.set()
+
+
+manager = WatchingManager()
+manager.append(MyProcess())
+manager.start()
+
+manager.failed.wait()
+manager.shutdown()
+```
+
+- 감시는 매니저가 품은 `ProcessMonitor`가 한다. 오버라이드하지 않아도 감시 스레드는 뜨고, 알림만 없다. `multiprocessing.Process`를 상속한 프로세스(`abProcess` 등)만 넣을 수 있고, 아니면 `start()`가 `TypeError`를 던진다. 감시 스레드가 모든 하위 프로세스를 0.1초마다 확인하므로, 매니저의 `action()`이 도는 중이거나 다른 프로세스가 살아 있어도 최대 약 0.1초 안에 알린다.
+- `exitcode`가 0인 정상 종료와, 매니저의 `stop()`·`shutdown()`을 부른 뒤의 종료는 알리지 않는다. 정지를 요청한 뒤에는 SIGKILL로 죽어도 알리지 않는다.
+- 감시 스레드에서 하나씩 불린다. 안에서 `manager.stop()`은 불러도 되지만, 감시 스레드가 끝나기를 기다리는 `manager.shutdown()`과 `manager.join()`은 부르지 않는다.
+- 짧게 끝내고, 알림 전송처럼 오래 걸리는 일은 신호만 남겨 밖에서 한다. 도는 동안에는 감시도 멈추므로 다음 문제가 생긴다.
+  - 다음 알림이 늦어진다. 그사이 죽은 프로세스는, 알리기 전에 `stop()`이나 `shutdown()`을 부르면 알리지 않는다.
+  - `shutdown()`은 하위 프로세스가 모두 끝났어도 최대 `2 × timeout`초를 기다리고, 이미 끝난 프로세스의 pid에 SIGTERM을 보낼 수 있다.
+- 예외를 던지면 stderr에 출력하고 감시를 계속한다. `on_exception()`은 거치지 않는다. `sys.exit()`를 불러도 프로그램은 끝나지 않는다.
+- `QueueProcessManager`면 공유 큐에 넣어 `action()`에서 처리해도 된다. 죽은 프로세스가 큐에서 이미 꺼낸 잡은 돌아오지 않는다.
+- 죽은 직후 감시 스레드가 확인하기 전(보통 0.1초 이내)에 `stop()`이나 `shutdown()`을 부르면 드물게 끝나지 않을 수 있다. 프로세스가 `is_stop()`을 확인하다 SIGKILL로 죽으면 `multiprocessing.Event`의 잠금이 풀리지 않기 때문이다. 알림을 받은 뒤에 부르면 그 프로세스 때문에 멈추지 않는다.
+- 죽은 프로세스를 다시 시작하거나 나머지를 멈추지는 않는다. 대응은 오버라이드한 쪽이 정한다.
+- `start()`한 뒤에는 `append()`할 수 없고 `RuntimeError`가 난다. 매니저의 `action()` 안에서도 마찬가지다.
+
+다음 경우에는 스스로 죽은 것이 아니어도 알릴 수 있다.
+
+- Ctrl+C: 하위 프로세스가 `shutdown()`보다 먼저 `KeyboardInterrupt`로 끝나 `exitcode` 1로 알린다.
+- `shutdown()`을 부르지 않고 프로그램이 끝날 때: `action()`이 예외로 끝난 뒤라면, 인터프리터가 정리하는 daemon 하위 프로세스를 `-15`로, forkserver에서는 정상 종료한 하위 프로세스를 255로 알릴 수 있다. 다 쓴 매니저는 `shutdown()`으로 정리한다.
+- `exitcode` 255: forkserver에서 종료 상태를 읽지 못했다는 뜻일 수 있다. forkserver 프로세스가 죽으면 하위 프로세스가 살아 있어도 모두 255로 알린다. 이때 `shutdown()`은 정지 신호만 보내고, 하위 프로세스가 끝나기를 기다리거나 terminate하지 못한다.
+
+fork·spawn에서 `SIGCHLD`를 무시하거나 다른 코드가 `os.waitpid(-1, ...)`로 자식을 먼저 거두면 종료 상태를 읽을 수 없다. 이때는 죽은 프로세스를 살아 있다고 보고 알리지 않으며, `manager.join()`도 끝나지 않는다.
+
+> 주의: 매니저가 도는 동안 하위 프로세스의 `is_alive()`, `is_running()`, `exitcode`, `join()`, `close()`와 `multiprocessing.active_children()`을 다른 스레드에서 부르지 않는다.
+> 감시 스레드가 확인하기 전에 `close()`한 프로세스는 `exitcode`를 읽을 수 없어, 비정상 종료였어도 알리지 않는다.
+> forkserver에서 두 스레드가 종료 상태를 함께 읽으면 `exitcode`가 255로 남아, 정상 종료를 비정상 종료로 알릴 수 있다.
+> 다른 프로세스를 시작할 때도 `multiprocessing`이 기존 자식의 종료 상태를 확인하므로, 시작과 종료가 정확히 겹치면 드물게 같은 일이 생길 수 있다.
+
+하위 프로세스가 모두 끝나기를 기다릴 때도 `is_alive()`로 확인하지 말고 `manager.join()`을 쓴다. 매니저는 `action()`이 끝난 뒤 하위 프로세스가 모두 끝나기를 기다린다.
+
+```python
+# 쓰지 않는다: is_alive()가 감시 스레드와 동시에 종료 상태를 읽어 정상 종료를 255로 알릴 수 있다
+class MyManager(MultiProcessManager):
+    def action(self) -> None:
+        while any(worker.is_alive() for worker in self.workers):
+            time.sleep(0.1)
+
+
+# action()에서 기다리지 않고 밖에서 기다린다
+manager.start()
+manager.join()
+manager.shutdown()
+```
+
 ### 예외 처리 (on_exception)
 
 `action()` 예외는 `run()`이 잡아 `on_exception(e)`를 호출한다. **기본은 예외를 다시
@@ -215,3 +284,4 @@ class MyProcess(abProcess):
 > 주의: `on_exception`은 **자식 프로세스 안에서** 실행된다. 메모리가 분리되므로
 > 부모 프로세스의 상태를 직접 바꿀 수 없다. 부모가 실패를 인지해야 한다면
 > `multiprocessing.Queue`(공유 큐)에 실패 정보를 push하는 식으로 전달한다.
+> 죽었다는 사실과 `exitcode`만 필요하면 매니저의 [`on_abnormal_exit()`](#비정상-종료-감지-on_abnormal_exit)를 쓴다.

@@ -25,10 +25,10 @@ class QueueProcessManager[T](MultiProcessManager):
             super().append(process)
             return
 
+        self._add_process(process)
         process.set_shared_job_queue(self._shared_job_queue)
         process.set_shared_queue(self._shared_queue)
         self._allocate_shared_queue(process.name)
-        self._process_list.append(process)
 
     def _allocate_shared_queue(self, process_name: str) -> None:
         if process_name not in self._shared_queue:
