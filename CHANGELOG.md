@@ -3,6 +3,21 @@
 버전은 [Semantic Versioning](https://semver.org/lang/ko/)을 따른다. 영역(패키지)별로 나눠 적고, 하위 호환되지 않는 변경은 옮겨 가는 방법을 함께 적는다.
 번호는 GitHub Issue 번호다.
 
+## Unreleased
+
+### 하위 호환되지 않는 변경
+
+#### process: 공유 큐를 `QueueProcessManager[T]`로 분리 (#110)
+
+`MultiProcessManager`는 프로세스를 시작하고 정지하는 일만 하고, 타입 인자와 공유 큐 메서드를 없앴다. 공유 큐는 하위 클래스 `QueueProcessManager[T]`가 맡으며 메서드 이름과 시그니처는 그대로다.
+
+| 4.x | 다음 버전 |
+|---|---|
+| 공유 큐를 쓰는 `MultiProcessManager[T]` | `QueueProcessManager[T]` (`python_library.process.queue_process_manager`) |
+| 공유 큐를 쓰지 않지만 `append()`하려고 `QueueProcess`를 상속한 프로세스 | `abProcess`를 상속하고 `MultiProcessManager`에 넣는다 |
+
+`MultiProcessManager.append()`에 `QueueProcess`를 넣으면 `TypeError`가 난다. `MultiProcessManager`는 이제 `multiprocessing.Manager()` 서버 프로세스를 띄우지 않는다.
+
 ## 4.0.0 - 2026-12-22
 
 v3.2.0 이후의 변경이다. 3.3.0과 3.4.0은 `pyproject.toml`에서만 올렸고 태그로 배포하지 않았으므로 이 버전에 함께 적는다.

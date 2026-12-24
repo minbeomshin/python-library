@@ -6,8 +6,8 @@ from collections.abc import Iterator
 
 import pytest
 
-from python_library.process.multi_process_manager import MultiProcessManager
 from python_library.process.queue_process import QueueProcess, QueueProcessing
+from python_library.process.queue_process_manager import QueueProcessManager
 
 
 class IdleProcess(QueueProcess[str]):
@@ -16,13 +16,13 @@ class IdleProcess(QueueProcess[str]):
 
 
 @pytest.fixture
-def manager() -> Iterator[MultiProcessManager[str]]:
-    manager: MultiProcessManager[str] = MultiProcessManager()
+def manager() -> Iterator[QueueProcessManager[str]]:
+    manager: QueueProcessManager[str] = QueueProcessManager()
     yield manager
     manager.shutdown()
 
 
-def test_pop_returns_none_after_timeout(manager: MultiProcessManager[str]):
+def test_pop_returns_none_after_timeout(manager: QueueProcessManager[str]):
     process = IdleProcess()
     manager.append(process)
 
@@ -31,7 +31,7 @@ def test_pop_returns_none_after_timeout(manager: MultiProcessManager[str]):
     assert time.monotonic() - started >= 0.1
 
 
-def test_waiting_pop_receives_pushed_item(manager: MultiProcessManager[str]):
+def test_waiting_pop_receives_pushed_item(manager: QueueProcessManager[str]):
     process = IdleProcess()
     manager.append(process)
 
@@ -58,7 +58,7 @@ class WaitingProcess(QueueProcessing[str]):
 
 
 def test_manager_stop_ends_waiting_process_within_timeout(
-    manager: MultiProcessManager[str],
+    manager: QueueProcessManager[str],
 ):
     process = WaitingProcess()
     manager.append(process)
@@ -75,7 +75,7 @@ def test_manager_stop_ends_waiting_process_within_timeout(
 
 def test_shutdown_ends_manager_server_process():
     before = set(multiprocessing.active_children())
-    manager: MultiProcessManager[str] = MultiProcessManager()
+    manager: QueueProcessManager[str] = QueueProcessManager()
     try:
         servers = set(multiprocessing.active_children()) - before
         assert len(servers) == 1
@@ -104,7 +104,7 @@ def _wait_started(process: StopIgnoringProcess) -> None:
 
 
 def test_shutdown_terminates_process_the_manager_thread_is_joining(
-    manager: MultiProcessManager[str],
+    manager: QueueProcessManager[str],
 ):
     process = StopIgnoringProcess()
     manager.append(process)
@@ -117,7 +117,7 @@ def test_shutdown_terminates_process_the_manager_thread_is_joining(
     assert process.exitcode == -signal.SIGTERM
 
 
-class StopIgnoringManager(MultiProcessManager[str]):
+class StopIgnoringManager(QueueProcessManager[str]):
     def action(self) -> None:
         while True:
             self.pop_shared_queue(self.name, timeout=0.1)
