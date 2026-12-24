@@ -3,8 +3,8 @@ from collections.abc import Iterator
 
 import pytest
 
-from python_library.process.multi_process_manager import MultiProcessManager
 from python_library.process.queue_process import QueueProcessing
+from python_library.process.queue_process_manager import QueueProcessManager
 
 WORKER_COUNT = 2
 
@@ -26,12 +26,12 @@ class DoublingWorker(QueueProcessing):
         self.push_shared_queue(self._reply_to, (self.name, item * 2, os.getpid()))
 
 
-Started = tuple[MultiProcessManager, list[DoublingWorker]]
+Started = tuple[QueueProcessManager, list[DoublingWorker]]
 
 
 @pytest.fixture
 def started(forkserver: None) -> Iterator[Started]:
-    manager = MultiProcessManager()
+    manager = QueueProcessManager()
     workers = [DoublingWorker(reply_to=manager.name) for _ in range(WORKER_COUNT)]
     for worker in workers:
         manager.append(worker)
@@ -48,7 +48,7 @@ def started(forkserver: None) -> Iterator[Started]:
         pytest.fail(f"workers did not stop cleanly within 10s: exitcodes={exitcodes}")
 
 
-def _collect(manager: MultiProcessManager, count: int) -> list[Reply]:
+def _collect(manager: QueueProcessManager, count: int) -> list[Reply]:
     replies: list[Reply] = []
     for _ in range(count):
         reply = manager.pop_shared_queue(manager.name, timeout=10)

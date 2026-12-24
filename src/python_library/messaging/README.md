@@ -166,7 +166,7 @@ LOCAL은 서버 프로세스 안의 `InMemoryStreamClient`가 명령을 처리�
 
 같은 서버 안의 프로세스끼리(Manager와 Worker, 한 작업 안의 모듈들) 쓰는 전송이다. `LocalBusServer`가 서버 프로세스 하나에 메모리 버스(`InMemoryStreamClient`)를 띄우고, 다른 프로세스는 multiprocessing proxy로 그 버스를 함께 쓴다. 외부 브로커 없이 Redis 전송과 같은 계약을 지키므로, 핸들러 코드를 바꾸지 않고 부품 팩토리만 바꿔 여러 서버로 옮길 수 있다.
 
-기존 공유 큐(`MultiProcessManager`의 `pop_shared_queue`)와 같은 multiprocessing Manager 서버 방식이지만, 꺼낸 메시지를 지우지 않고 ack할 때까지 처리 중으로 남긴다. 그래서 처리하던 Worker가 죽어도 메시지를 잃지 않는다.
+기존 공유 큐(`QueueProcessManager`의 `pop_shared_queue`)와 같은 multiprocessing Manager 서버 방식이지만, 꺼낸 메시지를 지우지 않고 ack할 때까지 처리 중으로 남긴다. 그래서 처리하던 Worker가 죽어도 메시지를 잃지 않는다.
 
 | | 기존 공유 큐 | LOCAL 전송 |
 |---|---|---|
@@ -175,7 +175,7 @@ LOCAL은 서버 프로세스 안의 `InMemoryStreamClient`가 명령을 처리�
 | 그룹, release, DLQ | 없다 | 전송 계약 그대로 |
 | Worker 코드 | LOCAL 전용(`pop_shared_queue`) | Redis 전송과 같은 `ITransport` 코드 |
 
-`MultiProcessManager`는 그대로 프로세스를 띄우고 내리는 데 쓰고, 프로세스끼리 주고받는 메시지만 LOCAL 버스로 보낸다. 지금은 `MultiProcessManager.append()`가 공유 큐를 넣으려고 `IQueueProcess`만 받으므로, 공유 큐를 쓰지 않아도 Worker는 `QueueProcess`를 상속한다.
+`MultiProcessManager`는 그대로 프로세스를 띄우고 내리는 데 쓰고, 프로세스끼리 주고받는 메시지만 LOCAL 버스로 보낸다. 공유 큐를 쓰지 않으므로 Worker는 `abProcess`를 상속한다.
 
 ```python
 # normalizer.py: 자식 프로세스가 import할 수 있도록 프로세스 클래스는 별도 모듈에 둔다(process README)
@@ -186,14 +186,14 @@ from pydantic import BaseModel
 
 from python_library.messaging.protocol import Address
 from python_library.messaging.transport import ITransportInfoFactory, TransportFactory
-from python_library.process.queue_process import QueueProcess
+from python_library.process.process import abProcess
 
 
 class NormalizeFile(BaseModel):
     path: str
 
 
-class NormalizeWorker(QueueProcess):
+class NormalizeWorker(abProcess):
     def __init__(self, info_factory: ITransportInfoFactory, slot: int) -> None:
         super().__init__()
         self._info_factory = info_factory  # 주소와 authkey만 들어 있어 자식 프로세스로 넘어간다

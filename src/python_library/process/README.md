@@ -7,9 +7,12 @@
 ```
 multiprocessing.Process
 └── abProcess (ABC)             # 프로세스 기본 추상 클래스
-    └── abProcessing (ABC)      # 반복 실행 프로세스 (stop 신호까지 루프)
+    ├── abProcessing (ABC)      # 반복 실행 프로세스 (stop 신호까지 루프)
+    └── QueueProcess            # 공유 큐를 쓰는 프로세스
+        └── QueueProcessing     # 반복 실행 + 공유 큐
 
-MultiProcessManager             # 여러 프로세스를 묶어서 관리 (abThread 상속)
+MultiProcessManager             # 여러 프로세스를 함께 시작·정지 (abThread 상속)
+└── QueueProcessManager         # 공유 큐를 만들어 QueueProcess에 연결
 ```
 
 ---
@@ -46,13 +49,13 @@ class MyProcess(QueueProcess):
 
 ### 2. 매니저 정의
 
-`MultiProcessManager`를 상속하고 `action()`을 구현한다.
+`QueueProcessManager`를 상속하고 `action()`을 구현한다. 공유 큐가 필요 없으면 `MultiProcessManager`를 쓴다([매니저 고르기](#매니저-고르기)).
 매니저 자체도 스레드로 동작하며, 하위 프로세스를 시작하고 관리한다. 1~3절의 코드를 한 파일에 이어 붙이면 그대로 실행된다.
 
 ```python
-from python_library.process.multi_process_manager import MultiProcessManager
+from python_library.process.queue_process_manager import QueueProcessManager
 
-class MyManager(MultiProcessManager):
+class MyManager(QueueProcessManager):
     def action(self) -> None:
         while not self.is_stop():
             job = self.pop_shared_queue(self.name, timeout=1)
@@ -86,7 +89,7 @@ if __name__ == "__main__":
 
 Python 3.14부터 macOS를 제외한 POSIX(Linux 등)의 multiprocessing 기본 시작 방식이 `fork`에서 `forkserver`로 바뀌었다. 이 패키지는 시작 방식을 따로 정하지 않으므로 다음을 지킨다.
 
-- 매니저를 만들고 프로세스를 시작하는 코드는 모두 `if __name__ == "__main__":` 아래에 둔다. `MultiProcessManager()`를 만드는 것만으로도 `multiprocessing.Manager()`가 서버 프로세스를 띄우기 때문에, 시작 호출만 보호해서는 안 된다. 자식 프로세스가 실행 파일을 다시 import할 때 프로세스를 또 띄우지 않게 하기 위해서다.
+- 매니저를 만들고 프로세스를 시작하는 코드는 모두 `if __name__ == "__main__":` 아래에 둔다. `QueueProcessManager()`는 만드는 것만으로도 `multiprocessing.Manager()`가 서버 프로세스를 띄우기 때문에, 시작 호출만 보호해서는 안 된다. 자식 프로세스가 실행 파일을 다시 import할 때 프로세스를 또 띄우지 않게 하기 위해서다.
 - REPL이나 Jupyter에서 정의한 프로세스 클래스는 자식이 찾지 못한다. 이런 환경에서는 프로세스 클래스를 별도 모듈에 정의하고 import해서 쓴다.
 - `abProcess` 하위 클래스는 모듈 최상단에 정의하고, pickle할 수 없는 값(`threading.Lock` 같은 threading 동기화 객체, 람다, 열린 연결 등)을 속성으로 들고 시작하지 않는다. 자식 프로세스로 넘길 때 객체를 pickle하기 때문이다. pickle하지 못하면 `manager.start()`가 예외를 던진다([시작](#시작-start)). 이런 값은 `action()` 안에서 만든다. `multiprocessing.Lock`, `Event`, `Queue`처럼 프로세스 사이에 공유하는 동기화 객체는 pickle되므로 속성으로 들고 시작해도 된다.
 - `if __name__ == "__main__":` 안에서 정한 실행 중 상태는 자식에 이어지지 않는다. `AppLogger.set_config()`, `AppConfig.set_config()` 같은 클래스 수준 설정과 싱글턴 인스턴스가 여기에 해당하므로, 자식에서 쓰려면 `action()` 안에서 다시 설정한다.
@@ -108,6 +111,16 @@ Python 3.14부터 macOS를 제외한 POSIX(Linux 등)의 multiprocessing 기본 
 | `action()` 실행 | **한 번** 실행 후 종료 | `is_stop()`이 True가 될 때까지 **반복** |
 | 용도 | 단발성 작업 | 폴링 루프, 상주 워커 |
 
+### 매니저 고르기
+
+| | MultiProcessManager | QueueProcessManager[T] |
+|---|---|---|
+| 하는 일 | 프로세스 시작·정지 | 시작·정지 + 공유 큐 |
+| `append()`할 수 있는 프로세스 | `abProcess` (`QueueProcess`를 넣으면 `TypeError`) | `abProcess`, `QueueProcess` |
+| `multiprocessing.Manager()` 서버 프로세스 | 띄우지 않는다 | 만들 때 띄운다 |
+
+`T`는 공유 큐에 넣는 아이템의 타입이다. 공용 큐와 이름 지정 큐가 모두 같은 `T`를 쓴다.
+
 ### 공유 큐 두 가지
 
 | 큐 | 메서드 | 설명 |
@@ -115,7 +128,7 @@ Python 3.14부터 macOS를 제외한 POSIX(Linux 등)의 multiprocessing 기본 
 | 공용 큐 | `push_shared_job_queue(job)` | 모든 프로세스가 경쟁적으로 소비 |
 | 이름 지정 큐 | `push_shared_queue("이름", job)` | 특정 프로세스에만 전달 |
 
-`MultiProcessManager`가 `multiprocessing.Manager()`로 큐를 생성해 각 프로세스에 주입한다.
+`QueueProcessManager`가 `multiprocessing.Manager()`로 큐를 생성해, `append()`한 `QueueProcess`에 주입한다.
 프로세스 간 메모리가 분리되므로 반드시 `multiprocessing.Queue`를 사용한다.
 
 `Manager().Queue()`는 그 자체로 프로세스 간 안전하므로 별도 Lock을 두지 않는다.
@@ -131,7 +144,7 @@ Python 3.14부터 macOS를 제외한 POSIX(Linux 등)의 multiprocessing 기본 
 `ClassNameGenerator`를 통해 이름을 지정하지 않으면 `MyProcess1`, `MyProcess2`처럼 클래스별로 순번이 붙는다.
 `push_shared_queue("MyProcess1", job)` 형태로 이름을 키로 사용하므로 정확한 이름 확인이 중요하다.
 
-이름이 겹쳐도 `MultiProcessManager.append()`는 오류를 내지 않고 두 프로세스가 같은 큐를 나눠 쓰게 한다. 자동 이름은 다음 경우에 겹칠 수 있으므로, 이때는 `name`을 직접 지정해 겹치지 않게 한다.
+이름이 겹쳐도 `QueueProcessManager.append()`는 오류를 내지 않고 두 프로세스가 같은 큐를 나눠 쓰게 한다. 자동 이름은 다음 경우에 겹칠 수 있으므로, 이때는 `name`을 직접 지정해 겹치지 않게 한다.
 
 - `name`을 직접 지정한 이름과 자동 이름이 같은 경우: 순번은 직접 지정한 이름을 보지 않고 센다.
 - 매니저와 프로세스의 클래스 이름이 같은 경우: 매니저(`abThread`)와 프로세스(`abProcess`)는 순번을 따로 세지만 같은 공유 큐 dict에 이름을 등록한다.
@@ -156,18 +169,17 @@ Python 3.14부터 macOS를 제외한 POSIX(Linux 등)의 multiprocessing 기본 
 
 ### 종료 (shutdown)
 
-`MultiProcessManager()`는 공유 큐를 들고 있는 `multiprocessing.Manager()` 서버 프로세스를 띄운다.
-`stop()`은 정지 신호만 보내고 이 서버를 끝내지 않으므로, 다 쓴 매니저는 `shutdown(timeout)`으로 정리한다.
-부르지 않으면 서버 프로세스가 GC나 인터프리터 종료 때까지 남아, 매니저를 여러 번 만드는 코드에서 프로세스와 소켓이 쌓인다.
+다 쓴 매니저는 `shutdown(timeout)`으로 정리한다. `stop()`은 정지 신호만 보내고 끝나기를 기다리지 않는다.
+특히 `QueueProcessManager()`는 공유 큐를 들고 있는 `multiprocessing.Manager()` 서버 프로세스를 띄우므로, `shutdown()`을 부르지 않으면 서버 프로세스가 GC나 인터프리터 종료 때까지 남아, 매니저를 여러 번 만드는 코드에서 프로세스와 소켓이 쌓인다.
 
 `shutdown(timeout)`은 다음 순서로 동작한다. 매니저 스레드 밖에서 부르고, 여러 번 불러도 된다.
 
 1. `stop()`으로 매니저와 하위 프로세스에 정지를 알린다.
 2. 매니저 스레드가 하위 프로세스를 거두고 끝나기를 최대 `timeout`초 기다린다.
 3. 그때까지 끝나지 않으면 하위 프로세스에 `terminate()`(SIGTERM)를 보내고 최대 `timeout`초 더 기다린다. 여기까지 최대 `2 × timeout`초 걸린다. terminate된 프로세스의 `exitcode`는 `-SIGTERM`이다.
-4. Manager 서버 프로세스를 종료한다. 앞 단계에서 예외가 나도 종료한다. 이후로는 공유 큐를 쓸 수 없다. 서버는 보통 바로 끝나지만, 늦으면 `multiprocessing`이 1초씩 기다리며 terminate·kill하므로 최대 약 2초가 더 걸린다.
+4. `QueueProcessManager`면 Manager 서버 프로세스를 종료한다. 앞 단계에서 예외가 나도 종료한다. 이후로는 공유 큐를 쓸 수 없다. 서버는 보통 바로 끝나지만, 늦으면 `multiprocessing`이 1초씩 기다리며 terminate·kill하므로 최대 약 2초가 더 걸린다.
 
-2·3번은 매니저 스레드가 살아 있을 때만 한다. `action()` 예외로 매니저 스레드가 먼저 끝났거나, 매니저 스레드를 시작하지 않고 하위 프로세스를 직접 시작했다면, 하위 프로세스는 1번의 정지 신호만 받고 `shutdown()`은 기다리지 않고 서버를 끈다. SIGTERM 핸들러를 단 하위 프로세스는 3번 뒤에도 살아 있을 수 있고, 남은 non-daemon 프로세스는 인터프리터 종료를 막는다.
+2·3번은 매니저 스레드가 살아 있을 때만 한다. `action()` 예외로 매니저 스레드가 먼저 끝났거나, 매니저 스레드를 시작하지 않고 하위 프로세스를 직접 시작했다면, 하위 프로세스는 1번의 정지 신호만 받고 `shutdown()`은 기다리지 않는다(`QueueProcessManager`는 바로 서버를 끈다). SIGTERM 핸들러를 단 하위 프로세스는 3번 뒤에도 살아 있을 수 있고, 남은 non-daemon 프로세스는 인터프리터 종료를 막는다.
 
 Ctrl+C(SIGINT)는 포그라운드 프로세스 그룹 전체에 전달되므로, 하위 프로세스는 `shutdown()`과 무관하게 `KeyboardInterrupt`로 먼저 끝난다.
 
@@ -179,7 +191,7 @@ Ctrl+C(SIGINT)는 포그라운드 프로세스 그룹 전체에 전달되므로,
 
 terminate까지 가지 않으려면 하위 프로세스의 루프를 `while not self.is_stop()`으로 작성하고, `timeout`을 `action()` 한 번에 걸리는 시간보다 길게 준다.
 
-`shutdown()`은 큐에 남은 잡을 처리하지 않고 Manager 서버와 함께 버린다. 하위 프로세스가 공유 큐에 넣은 결과를 읽어야 하면 `shutdown()` 전에 읽는다.
+`QueueProcessManager.shutdown()`은 큐에 남은 잡을 처리하지 않고 Manager 서버와 함께 버린다. 하위 프로세스가 공유 큐에 넣은 결과를 읽어야 하면 `shutdown()` 전에 읽는다.
 
 ```python
 manager.stop()

@@ -2,8 +2,8 @@ import threading
 
 import pytest
 
-from python_library.process.multi_process_manager import MultiProcessManager
 from python_library.process.queue_process import QueueProcessing
+from python_library.process.queue_process_manager import QueueProcessManager
 
 
 class IdleWorker(QueueProcessing):
@@ -18,7 +18,7 @@ class UnpicklableWorker(IdleWorker):
 
 
 def test_child_start_failure_is_raised_to_caller(forkserver: None):
-    manager = MultiProcessManager()
+    manager = QueueProcessManager()
     started = IdleWorker()
     manager.append(started)
     manager.append(UnpicklableWorker())
@@ -39,7 +39,7 @@ def test_child_start_failure_is_raised_to_caller(forkserver: None):
 
 
 def test_second_start_raises_without_restarting_children(forkserver: None):
-    manager = MultiProcessManager()
+    manager = QueueProcessManager()
     worker = IdleWorker()
     manager.append(worker)
     manager.start()
