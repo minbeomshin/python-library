@@ -13,12 +13,12 @@ protocol/
   Message[P] (pydantic)           # 봉투 + 페이로드(pydantic 모델)
   E_MESSAGE_KIND (StrEnum)        # event · command · request · reply
   E_STATUS (StrEnum)              # REPLY의 상태 코드
-  Address                         # 논리 주소 생성 (evt. · cmd. · inst. · inbox. · dlq. · sys.)
+  Address                         # 논리 주소 생성 (evt. · cmd. · inst. · session. · inbox. · dlq. · sys.)
   StreamCodec                     # 메시지 ↔ 이름 있는 문자열 필드
 
 transport/
   TransportFactory                # 부품 팩토리로 전송을 조립한다. 런타임은 이것과 ITransport만 받는다
-  ITransport (ABC)                # send · receive · ack · touch · release · reject
+  ITransport (ABC)                # send · receive · ack · touch · release · reject · delete_address
   └── StreamTransport             # 전송 계약의 규칙(DLQ, attempt, 재시작 복구 커서)을 지키고 브로커 명령은 IStreamClient에 맡긴다
   ITransportInfoFactory (ABC)     # 백엔드 하나의 부품 묶음을 만든다 (Abstract Factory)
   ├── InMemoryTransportInfoFactory
@@ -52,7 +52,7 @@ store/
 | REQUEST | 대상 서비스의 인스턴스 하나, 봉투의 `reply_to`로 응답 | `cmd.<서비스>` |
 | REPLY | 요청한 인스턴스 | `Address.inbox("gateway/host-a/0")` → `inbox.gateway/host-a/0` |
 
-특정 인스턴스로 보낼 때는 `Address.instance(...)`(`inst.`)를, 전달 횟수가 `max_deliveries`를 넘긴 메시지는 `Address.dlq(...)`(`dlq.`)를 쓴다.
+특정 인스턴스로 보낼 때는 `Address.instance(...)`(`inst.`)를, 어느 인스턴스가 맡았는지 모르는 세션으로 보낼 때는 `Address.session(...)`(`session.`, 아래 "세션 주소")을, 전달 횟수가 `max_deliveries`를 넘긴 메시지는 `Address.dlq(...)`(`dlq.`)를 쓴다.
 
 ---
 
@@ -113,9 +113,41 @@ for delivery in worker.receive(Address.command("normalizer"), "normalizer", max_
 - `reject()`는 받은 필드를 DLQ 주소(`Address.dlq_for(address, group)`)로 옮기고 원본은 ack한다. 이 버전이 모르는 필드도 남기고, `attempt`에 이 그룹으로 다시 전달된 횟수를 더하며, 다시 보낼 곳을 알 수 있게 `origin_address`와 `origin_group` 필드를 더한다. DLQ에는 최소 한 번 들어간다. DLQ에 쓰는 일과 원본 ack를 한 번에 할 수 없는 브로커가 있어서, 같은 전달을 다시 reject하면 DLQ에 사본이 더 남을 수 있다. DLQ를 읽는 쪽도 봉투의 `id`로 중복을 거른다. DLQ 주소에서 받은 메시지를 reject하면 다시 옮기지 않고 ack만 하므로, 원본과 원래 주소는 그 DLQ에 그대로 남는다.
 - `claim_idle`이 지나 다른 소비자가 넘겨받은 뒤나, 이미 `release()`한 뒤에는 그 전달로 `touch()`, `release()`를 불러도 아무 일도 일어나지 않는다. `reject()`도 원본의 처리를 바꾸지 않는다. release한 메시지는 같은 그룹에 다시 전달되고, 넘겨받은 소비자의 전달은 그대로 유효하다. 다만 DLQ에 사본이 남을 수 있다. 넘겨받은 소비자의 처리를 방해하지 않기 위해서다. `ack()`는 처리가 끝났다는 뜻이므로 그대로 반영한다.
 - 봉투를 읽을 수 없거나(지원하지 않는 `specversion`, `content_type` 포함) 페이로드가 없거나 JSON이 아닌 메시지는 돌려주지 않고 DLQ 주소로 옮긴다. 같은 배치의 다른 메시지는 그대로 받는다. DLQ 주소를 읽을 때는 다시 옮기지 않고 ack만 하므로, 원본은 그 DLQ 주소에 그대로 남는다. 이런 항목은 전송의 `receive()`로는 받을 수 없으므로 저장소를 직접 조회한다(`InMemoryStreamClient.entries()`, `LocalStreamClient.entries()`, Redis `XRANGE`).
+- `delete_address()`는 주소에 남은 메시지와 모든 그룹의 상태(처리 중인 메시지 포함)를 지운다. 없는 주소여도 오류가 나지 않는다. 지운 주소로 다시 보내면 새 주소처럼 모든 그룹이 처음부터 받는다. 지우기 전에 받은 전달로 `ack()`, `touch()`, `release()`, `reject()`를 불러도 오류가 나지 않고 `touch()`는 `False`를 돌려준다. DLQ로 옮긴 메시지는 DLQ 주소에 남는다. 지운 뒤에 온 `send()`와 `receive()`(기다리고 있던 것 포함)는 주소를 다시 만든다.
 - 전달 보장은 최소 한 번이다. 같은 메시지가 두 번 올 수 있으므로 받는 쪽은 봉투의 `id`로 중복을 거른다.
 
 DLQ의 메시지를 `send(origin_address, ...)`로 다시 보내면 `attempt`는 1부터 다시 센다. 그리고 그 주소를 읽는 모든 그룹이 다시 받는다. 이벤트 주소라면 실패한 그룹뿐 아니라 이미 처리한 그룹도 받으므로, 받는 쪽의 중복 제거에 기대야 한다. 실패한 그룹에만 다시 보내는 기능은 아직 없다.
+
+### 세션 주소
+
+`Address.session("s-01")`(`session.s-01`)은 그 세션을 맡은 인스턴스만 읽는 주소다. 보내는 쪽은 어느 인스턴스가 맡았는지 몰라도 된다. 세션마다 주소가 새로 생기므로, 세션이 끝나면 `delete_address()`로 지운다. 지우지 않으면 세션마다 스트림 키와 그룹 상태가 남는다.
+
+지운 뒤에 늦게 도착한 `send()`(재생이 끝나는 순간에 보낸 정지 명령 등)는 주소를 다시 만들고, 읽는 쪽이 없어 자동으로 지워지지 않는다. 그래서 상태 저장소에 둔 세션의 주인 기록으로 양쪽이 순서를 맞춘다.
+
+| 누가 | 순서 |
+|---|---|
+| 세션을 맡은 쪽 | 읽기를 멈춘다 → 주인 기록을 지운다 → 주소를 지운다 |
+| 보내는 쪽 | `send()` → 주인 기록을 확인한다 → 없으면 주소를 지운다 |
+
+```python
+# 세션을 맡은 쪽: 이 주소를 receive하는 스레드를 멈춘 뒤에 부른다
+owner_key = f"session-owner:{session_id}"
+if store.delete_if_equals(owner_key, owner) or store.get(owner_key) is None:
+    transport.delete_address(Address.session(session_id))  # 다른 인스턴스가 맡고 있으면 지우지 않는다
+
+# 보내는 쪽
+transport.send(Address.session(session_id), message)
+if store.get(f"session-owner:{session_id}") is None:
+    transport.delete_address(Address.session(session_id))  # 이미 끝난 세션이다
+```
+
+보내는 쪽이 확인할 때 주인 기록이 있었다면 세션을 맡은 쪽의 주소 삭제가 그 뒤에 오고, 없었다면 보내는 쪽이 지운다. 어느 쪽이든 늦은 메시지는 남지 않는다. 두 단계의 순서를 바꾸면(주소를 먼저 지우기, 확인한 뒤에 보내기) 이 보장이 깨진다.
+
+- 주인 기록이 생기기 전에 보낸 명령은 보내는 쪽이 지운다. 세션을 맡은 쪽이 수락한 뒤에만 이 주소로 보낸다.
+- 주인 기록이 없으면 끝난 세션으로 본다. TTL이 지나 만료된 때도 같으며, 보내는 쪽은 이때도 주소를 지운다. 그래서 세션을 맡은 쪽은 TTL보다 충분히 짧은 주기로 `refresh_if_equals()`를 부르고, `False`를 받으면 읽기를 멈추고 세션을 끝낸다. 만료된 세션을 이어 가면 그사이에 온 명령을 잃은 채로 돈다.
+- 세션을 맡은 쪽이 죽으면 주소가 남는다. 주인 기록이 만료된 것을 확인한 쪽이 주소를 지운다. 확인할 쪽까지 함께 죽으면 키가 남을 수 있다.
+- 읽을 때는 그룹을 `None`으로 두지 않고 서비스 이름을 준다. 그룹이 없으면 처리하지 못한 메시지가 세션마다 다른 DLQ(`dlq.session.<세션 ID>`)로 가고, DLQ는 주소를 지워도 남는다. 서비스 이름을 주면 `dlq.<서비스>` 하나에 모인다.
+- 세션 ID는 다시 쓰지 않는다. 앞 세션으로 보낸 늦은 메시지를 새 세션이 받을 수 있다.
 
 ### 구현별 보장
 
@@ -215,7 +247,7 @@ if __name__ == "__main__":
 
 - 메시지는 서버 프로세스 메모리에만 있다. 서버 프로세스가 죽거나 `shutdown()`하면 남은 메시지도 사라진다. Worker가 죽는 것은 견디지만 서버가 죽는 것은 견디지 못한다. 같은 서버 안의 통신이라 그 서버가 죽으면 Worker도 함께 죽는 범위로 본다.
 - `LocalBusServer()`의 주소는 기본으로 플랫폼 기본 방식(Linux는 임시 유닉스 소켓)으로 정하고, authkey는 무작위로 만든다. 자식이 아닌 프로세스도 붙게 하려면 `LocalBusServer(address=..., authkey=...)`로 정해 두고 그 프로세스에서 `LocalTransportInfoFactory(address, authkey)`를 만든다. 이미 쓰는 주소면 `start()`가 `RuntimeError`를 던진다. 유닉스 소켓 경로를 정하면 서버가 사는 동안 `<경로>.lock` 파일을 잠가 두고, 잠금을 얻으면 그 경로에 남은 소켓 파일을 죽은 서버(SIGKILL, OOM)가 남긴 것으로 보고 지운 뒤 띄운다. 그래서 그 경로는 다른 프로그램과 함께 쓰지 않는다. 잠금 파일은 지우지 않고 남겨 둔다.
-- `retention`은 처리가 끝난 메시지가 서버 프로세스 메모리에 남는 기간이다. 메모리를 덜 쓰도록 Redis(1일)보다 짧은 1시간을 기본값으로 둔다. 지우는 규칙이 Redis와 같으므로 처리를 기다리는 메시지, 그룹이 없는 주소의 메시지, DLQ는 지우지 않고 계속 쌓인다. DLQ는 운영자가 비운다. 주소와 그룹의 상태(마지막으로 전달한 ID 등)도 항목을 지운 뒤에 남으므로, 주소 이름이 계속 새로 생기면(인스턴스마다 다른 inbox) 그만큼 조금씩 늘어난다.
+- `retention`은 처리가 끝난 메시지가 서버 프로세스 메모리에 남는 기간이다. 메모리를 덜 쓰도록 Redis(1일)보다 짧은 1시간을 기본값으로 둔다. 지우는 규칙이 Redis와 같으므로 처리를 기다리는 메시지, 그룹이 없는 주소의 메시지, DLQ는 지우지 않고 계속 쌓인다. DLQ는 운영자가 비운다. 주소와 그룹의 상태(마지막으로 전달한 ID 등)도 항목을 지운 뒤에 남으므로, 주소 이름이 계속 새로 생기면(인스턴스마다 다른 inbox) 그만큼 조금씩 늘어난다. 더 쓰지 않는 주소는 `delete_address()`로 상태까지 지운다.
 - `start()`와 `shutdown()`은 `if __name__ == "__main__":` 아래에서 부른다. 서버 프로세스를 띄우므로 process README의 forkserver 규칙을 따른다. 부품 팩토리는 프로세스 속성으로 들고 시작해도 되고, 전송은 `action()` 안에서 만든다.
 - 서버 프로세스는 부모 프로세스가 어떻게 끝나든 함께 내려간다. 부모가 정상 종료하면 daemon 프로세스 정리로, SIGKILL이나 OOM으로 죽으면 서버가 부모의 종료를 알아채고 `shutdown()`과 같은 정상 종료 절차를 밟는다. 그래서 고정 주소를 써도 부모를 다시 띄울 때 이미 쓰는 주소로 실패하지 않는다. Linux는 pidfd로 부모 프로세스 자체를 지켜본다. 그 밖의 OS는 multiprocessing의 부모 sentinel만 보므로, 부모가 시작 방식 `fork`로 띄운 자식이 살아 있으면 그 자식이 모두 끝날 때까지 알아채지 못한다. 부모와 서버가 함께 SIGTERM을 받아도(systemd 정지 등) 첫 신호로만 종료하므로 정리를 건너뛰지 않는다. 서버 프로세스가 daemon이라 daemon 프로세스 안에서는 `LocalBusServer`를 시작할 수 없다(multiprocessing 제약).
 - 서버가 내려간 뒤 전송을 쓰거나 부품 팩토리로 클라이언트를 만들면 `ConnectionError`를 던진다. 같은 주소와 authkey로 서버를 다시 띄우면 이미 만든 전송은 스레드마다 처음 한 번 `ConnectionError`를 던지고, 그 뒤 호출부터 새 서버에 다시 접속해 그대로 쓸 수 있다. 예전 서버에 있던 메시지는 사라졌다. 클라이언트는 서버 버스의 참조 수를 줄이지 않는다. 다시 띄운 서버의 버스 id가 예전과 같게 나올 수 있어서, 예전 클라이언트가 사라질 때 새 서버의 버스를 지우는 일을 막기 위해서다.
@@ -259,6 +291,7 @@ client.close()
 | `touch()` | `XCLAIM ... JUSTID`. 소유자는 바꾸지 않는다. 처리 중에 항목이 지워졌으면 `False`를 돌려준다 |
 | `release()` | `XCLAIM ... TIME 0 JUSTID`로 `__released__` 소비자에게 넘겨 곧바로 넘겨받을 수 있게 한다. 다음 receive가 받고, 이미 기다리고 있는 receive는 다음 확인 때(최대 `min(claim_idle, 1초)` 뒤) 받는다. 다시 발행하지 않으므로 다른 그룹에는 영향이 없다 |
 | `reject()`, DLQ 이동 | DLQ 스트림에 `XADD`하고 원본은 `XACK`. 두 명령을 스크립트 하나로 실행하므로 DLQ에 한 번만 들어간다 |
+| `delete_address()` | 스트림 키를 `UNLINK`한다. 그룹과 PEL도 키에 들어 있어 함께 사라진다. 마지막 ID도 사라지므로, 같은 밀리초에 다시 보내거나 서버 시계가 뒤로 가면 지우기 전과 같은 항목 ID가 나올 수 있다. 주소를 다시 쓸 때는 이전 전달의 처리를 먼저 끝낸다 |
 | 스트림 길이 | 모든 그룹이 처리를 마친 지점과 `retention` 이전 시각 중 앞선 쪽을 구해 `XTRIM ... MINID`로 그 앞을 자른다. receive가 읽은 뒤 주소마다 `TRIM_INTERVAL`(1분)에 한 번 실행한다 |
 
 - `touch()`, `release()`, `reject()`는 전달 횟수가 받은 때와 같고 release하지 않았을 때만 반영한다. 확인과 변경은 스크립트 하나로 실행하므로 그 사이에 다른 소비자가 넘겨받지 못한다.
@@ -294,7 +327,7 @@ $ REDIS_URL=redis://localhost:6379/0 uv run pytest tests/test_messaging
 
 ## 상태 저장소
 
-중복 제거 기록, 오케스트레이터 흐름 상태, 멤버십 하트비트, 포트 예약처럼 TTL이 있는 짧은 상태를 두는 곳이다. 전송과 따로 둔다. 제품 코드는 `IStateStore`만 받고 redis 클라이언트를 직접 쓰지 않으므로, 테스트에서는 `InMemoryStateStore`로 바꾼다.
+중복 제거 기록, 세션의 주인 기록, 멤버십 하트비트, 포트 예약처럼 TTL이 있는 짧은 상태를 두는 곳이다. 전송과 따로 둔다. 제품 코드는 `IStateStore`만 받고 redis 클라이언트를 직접 쓰지 않으므로, 테스트에서는 `InMemoryStateStore`로 바꾼다.
 
 ```python
 from datetime import timedelta

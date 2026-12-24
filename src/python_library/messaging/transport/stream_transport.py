@@ -1,5 +1,6 @@
 import threading
 import time
+from collections import Counter
 from collections.abc import Mapping
 from datetime import timedelta
 from typing import Any, ClassVar
@@ -40,6 +41,9 @@ class StreamTransport(ITransport):
         self._recovery_lock = threading.Lock()
         self._recovery_cursors: dict[tuple[str, str | None], str] = {}
         self._recovered: set[tuple[str, str | None]] = set()
+        # _recovery_lock은 브로커를 부르는 동안에도 잡고 있다. 이미 가져온 항목이 그 응답을 기다리지 않도록 따로 잠근다.
+        self._fetching_lock = threading.Lock()
+        self._fetching: Counter[tuple[str, str | None]] = Counter()
 
     def send(self, address: str, message: Message[Any]) -> None:
         fresh = message.model_copy(
@@ -58,11 +62,21 @@ class StreamTransport(ITransport):
             # 먼저 비교하는 것은 timedelta.min에 가까운 timeout에서 빼기가 넘치지 않게 하기 위해서다.
             elapsed = timedelta(seconds=time.monotonic() - started)
             remaining = timeout - elapsed if timeout > elapsed else timedelta(0)
-            entries = self._recover(address, group, max_count) or self._client.fetch(
-                address, group, self._consumer, max_count, self._claim_idle, remaining
-            )
+            entries = self._recover(address, group, max_count)
             if not entries:
-                return []
+                try:
+                    entries = self._client.fetch(
+                        address,
+                        group,
+                        self._consumer,
+                        max_count,
+                        self._claim_idle,
+                        remaining,
+                    )
+                finally:
+                    self._finish_fetch(address, group)
+                if not entries:
+                    return []
             deliveries = self._to_deliveries(address, group, entries)
             if deliveries:
                 return deliveries
@@ -87,13 +101,33 @@ class StreamTransport(ITransport):
             delivery.address, delivery.group, entry_id, delivery_count, delivery.fields
         )
 
+    def delete_address(self, address: str) -> None:
+        # 복구 중인 다른 스레드가 지우기 전의 커서를 지운 뒤에 다시 적지 않도록 같은 잠금 안에서 지운다.
+        with self._recovery_lock:
+            # 새 fetch는 _recovery_lock을 거쳐야 시작하므로, 지우는 동안 끝나는 fetch까지 여기서 모두 잡힌다.
+            with self._fetching_lock:
+                fetching = set(self._fetching)
+            self._client.delete_address(address)
+            self._recovery_cursors = {
+                key: cursor
+                for key, cursor in self._recovery_cursors.items()
+                if key[0] != address
+            }
+            # 읽는 중인 fetch는 지운 뒤에 온 항목을 가져올 수 있다. 그때 표시까지 지우면 다른 스레드가
+            # 그 항목을 재시작 복구로 보고 한 번 더 받으므로, 읽는 중인 그룹의 표시는 남긴다.
+            self._recovered = {
+                key for key in self._recovered if key[0] != address or key in fetching
+            }
+
     def _recover(
         self, address: str, group: str | None, max_count: int
     ) -> list[StreamEntry]:
+        """복구할 항목이 없으면 fetch를 시작한 것으로 적으므로, 부른 쪽은 fetch한 뒤 ``_finish_fetch()``를 불러야 한다."""
         key = (address, group)
         # 여러 스레드가 같은 전송으로 처음 읽어도 복구한 메시지를 한 번씩만 돌려주도록 커서를 잠금 안에서 옮긴다.
         with self._recovery_lock:
             if key in self._recovered:
+                self._start_fetch(key)
                 return []
             entries = self._client.recover(
                 address,
@@ -106,7 +140,20 @@ class StreamTransport(ITransport):
                 self._recovered.add(key)
             if entries:
                 self._recovery_cursors[key] = entries[-1].entry_id
+            else:
+                self._start_fetch(key)
             return entries
+
+    def _start_fetch(self, key: tuple[str, str | None]) -> None:
+        with self._fetching_lock:
+            self._fetching[key] += 1
+
+    def _finish_fetch(self, address: str, group: str | None) -> None:
+        key = (address, group)
+        with self._fetching_lock:
+            self._fetching[key] -= 1
+            if not self._fetching[key]:
+                del self._fetching[key]
 
     def _to_deliveries(
         self, address: str, group: str | None, entries: list[StreamEntry]

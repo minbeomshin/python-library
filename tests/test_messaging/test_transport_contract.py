@@ -550,3 +550,85 @@ def test_reader_without_group_receives_and_acks(harness, make_message):
     assert delivery.group is None
     assert delivery.envelope.id == message.envelope.id
     assert harness.make("gateway/host-a/0").receive(inbox, None, 10, NO_WAIT) == []
+
+
+def test_deleted_address_starts_over_for_every_group(harness, make_message):
+    address = Address.session("s-01")
+    transport = harness.make("greeter/host-a/0")
+    old = [make_message("pending"), make_message("undelivered")]
+    for message in old:
+        transport.send(address, message)
+    transport.receive(address, "first", 1, NO_WAIT)
+    [released] = transport.receive(address, "second", 1, NO_WAIT)
+    transport.release(released)
+
+    transport.delete_address(address)
+
+    assert harness.read_raw(address) == []
+    harness.pass_claim_idle()
+    message = make_message("new")
+    transport.send(address, message)
+    for group in ("first", "second"):
+        [delivery] = transport.receive(address, group, 10, NO_WAIT)
+        assert delivery.envelope == message.envelope
+
+
+def test_deleting_address_keeps_other_addresses(harness, make_message):
+    transport = harness.make("greeter/host-a/0")
+    message = make_message()
+    transport.send(Address.session("s-01"), make_message())
+    transport.send(Address.session("s-010"), message)
+
+    transport.delete_address(Address.session("s-01"))
+
+    assert _ids(transport.receive(Address.session("s-010"), GROUP, 10, NO_WAIT)) == [
+        message.envelope.id
+    ]
+
+
+def test_deleting_missing_address_does_nothing(harness):
+    transport = harness.make("greeter/host-a/0")
+
+    transport.delete_address(Address.session("never-used"))
+    transport.delete_address(Address.session("never-used"))
+
+
+def test_delivery_received_before_delete_has_no_effect(harness, make_message):
+    address = Address.session("s-01")
+    transport = harness.make("greeter/host-a/0")
+    transport.send(address, make_message())
+    [delivery] = transport.receive(address, GROUP, 10, NO_WAIT)
+
+    transport.delete_address(address)
+
+    assert transport.touch(delivery) is False
+    transport.release(delivery)
+    transport.reject(delivery)
+    transport.ack(delivery)
+    assert transport.receive(address, GROUP, 10, NO_WAIT) == []
+
+
+def test_waiting_receive_gets_message_sent_after_delete(harness, make_message):
+    address = Address.session("s-01")
+    receiver = harness.make("greeter/host-a/0")
+    sender = harness.make("greeter/host-b/0")
+    message = make_message()
+    received = []
+    waiting = threading.Thread(
+        target=lambda: received.extend(
+            receiver.receive(address, GROUP, 10, timedelta(seconds=10))
+        )
+    )
+    waiting.start()
+    time.sleep(0.2)
+
+    receiver.delete_address(address)
+    time.sleep(0.2)
+    started = time.monotonic()
+    sender.send(address, message)
+    waiting.join(timeout=15)
+
+    assert _ids(received) == [message.envelope.id]
+    assert time.monotonic() - started < 5
+    # 처리 중인 메시지를 재시작 복구로 다시 돌려주지 않는다.
+    assert receiver.receive(address, GROUP, 10, NO_WAIT) == []

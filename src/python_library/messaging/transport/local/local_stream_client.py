@@ -126,6 +126,9 @@ class LocalStreamClient(IStreamClient):
             dict(fields),
         )
 
+    def delete_address(self, address: str) -> None:
+        self._call("delete_address", address)
+
     def _call(self, method: str, *args: Any) -> Any:
         bus = self._current_bus()
         try:
