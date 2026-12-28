@@ -3,7 +3,9 @@
 버전은 [Semantic Versioning](https://semver.org/lang/ko/)을 따른다. 영역(패키지)별로 나눠 적고, 하위 호환되지 않는 변경은 옮겨 가는 방법을 함께 적는다.
 번호는 GitHub Issue 번호다.
 
-## Unreleased
+## 4.1.0 - 2026-12-28
+
+하위 호환되지 않는 변경이 있지만, 쓰는 제품이 작성자의 것뿐이라 MAJOR 대신 MINOR로 올린다.
 
 ### 하위 호환되지 않는 변경
 
@@ -11,7 +13,7 @@
 
 `MultiProcessManager`는 프로세스를 시작하고 정지하는 일만 하고, 타입 인자와 공유 큐 메서드를 없앴다. 공유 큐는 하위 클래스 `QueueProcessManager[T]`가 맡으며 메서드 이름과 시그니처는 그대로다.
 
-| 4.x | 다음 버전 |
+| 4.0.0 | 4.1.0 |
 |---|---|
 | 공유 큐를 쓰는 `MultiProcessManager[T]` | `QueueProcessManager[T]` (`python_library.process.queue_process_manager`) |
 | 공유 큐를 쓰지 않지만 `append()`하려고 `QueueProcess`를 상속한 프로세스 | `abProcess`를 상속하고 `MultiProcessManager`에 넣는다 |
@@ -22,7 +24,7 @@
 
 `MultiThreadManager`는 스레드를 시작하고 정지하는 일만 하고, 타입 인자와 공유 큐 메서드를 없앴다. 공유 큐는 하위 클래스 `QueueThreadManager[T]`가 맡으며 메서드 이름과 시그니처는 그대로다. 두 매니저 모두 공유 큐를 쓰지 않는 `abThread`도 받는다.
 
-| 4.x | 다음 버전 |
+| 4.0.0 | 4.1.0 |
 |---|---|
 | 공유 큐를 쓰는 `MultiThreadManager[T]` | `QueueThreadManager[T]` (`python_library.thread.queue_thread_manager`) |
 | 공유 큐를 쓰지 않지만 `append()`하려고 `QueueThread`를 상속한 스레드 | `abThread`를 상속하고 `MultiThreadManager`에 넣는다 |
@@ -33,7 +35,7 @@
 
 감시 스레드가 하위 프로세스의 종료 상태를 0.1초마다 읽는다. 그래서 다음이 바뀐다.
 
-| 4.x | 다음 버전 |
+| 4.0.0 | 4.1.0 |
 |---|---|
 | `start()` 뒤나 매니저의 `action()` 안에서 `append()` | `RuntimeError`. `start()` 전에 모두 넣는다 |
 | `multiprocessing.Process`가 아닌 `IProcess` 구현 | `start()`가 `TypeError`를 던진다. `abProcess`를 상속한다 |
@@ -41,8 +43,13 @@
 | `start()`가 실패한 매니저를 다시 `start()` | `RuntimeError`. `shutdown()`하고 새로 만든다 |
 | fork·spawn에서 `SIGCHLD`를 무시하거나 `os.waitpid(-1, ...)`로 자식을 먼저 거두는 프로그램 | 종료 상태를 읽지 못해 `manager.join()`이 끝나지 않는다. 매니저를 쓰는 동안에는 둘 다 하지 않는다 |
 
+#### messaging: `ITransport`와 `IStreamClient`에 `delete_address()` 추가 (#107)
+
+추상 메서드이므로 두 인터페이스를 직접 구현한 클래스는 `delete_address()`도 구현해야 한다. 라이브러리의 전송을 쓰기만 하면 고칠 것이 없다.
+
 ### 추가
 
+- messaging: 세션을 맡은 인스턴스만 읽는 주소 `Address.session()`과, 주소의 메시지와 그룹 상태를 지우는 `delete_address()` (#107). 쓰는 순서는 `src/python_library/messaging/README.md`의 "세션 주소"에 있다
 - process: `on_abnormal_exit()`를 오버라이드하면 하위 프로세스의 비정상 종료를 이름과 `exitcode`로 알린다 (#108)
 - thread: `action()`이 끝난 뒤 일정 시간을 쉬고 반복하는 `abFixedDelayThreading`과, 정해진 시각마다 반복하는 `abFixedRateThreading`을 추가했다. 기다리는 중에 `stop()`을 부르면 바로 끝난다 (#114)
 

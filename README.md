@@ -132,7 +132,7 @@ $ {PROJECT_ROOT_PATH}/dist/python_library-{VERSION}-*.whl 파일 생성됨
 # whl 파일을 직접 import
 $ uv add ./lib/python_library-0.1.0-py3-none-any.whl
 # github에서 직접 import
-$ uv add git+ssh://git@personal-github/Sinminbeom/python-library.git@v4.0.0
+$ uv add git+ssh://git@personal-github/Sinminbeom/python-library.git@v4.1.0
 ```
 
 ---
@@ -170,8 +170,10 @@ $ uv run pytest tests/test_logger/
 | 하위 호환되는 새 기능 추가 | MINOR | 새 패키지 또는 구현체 추가 |
 | 버그 수정, 내부 개선 | PATCH | 기존 동작 유지하면서 수정 |
 
+쓰는 제품이 작성자의 것뿐인 동안에는 하위 호환되지 않는 변경도 MINOR로 올릴 수 있다(v3.2.0, v4.1.0). 이때도 `CHANGELOG.md`에 옮겨 가는 방법을 적는다.
+
 배포 후 git tag를 `v` + 버전명으로 생성한다. 버전별 변경은 `CHANGELOG.md`에 적는다.
 ```bash
-$ git tag v4.0.0
-$ git push origin v4.0.0
+$ git tag v4.1.0
+$ git push origin v4.1.0
 ```
