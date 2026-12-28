@@ -9,6 +9,8 @@
 threading.Thread
 └── abThread (ABC)              # 스레드 기본 추상 클래스
     ├── abThreading (ABC)       # 반복 실행 스레드 (stop 신호까지 루프)
+    │   ├── abFixedDelayThreading (ABC)  # 끝난 뒤 일정 시간을 쉬고 반복
+    │   └── abFixedRateThreading (ABC)   # 정해진 시각마다 반복
     ├── QueueThread (ABC)       # 공유 큐를 사용하는 작업 스레드
     │   └── QueueThreading      # 반복 실행 + 공유 큐
     └── MultiThreadManager      # 여러 스레드를 함께 시작·정지
@@ -35,7 +37,41 @@ thread = MyThread()
 thread.start()
 ```
 
-### 2. 큐 기반 스레드 (QueueThread)
+### 2. 일정 간격으로 반복하는 스레드 (abFixedDelayThreading, abFixedRateThreading)
+
+`stop()`할 때까지 `action()`을 반복한다. 무엇을 일정하게 지키는지에 따라 고른다.
+
+| | `abFixedDelayThreading(delay)` | `abFixedRateThreading(interval)` |
+|---|---|---|
+| 일정한 것 | `action()`이 끝난 뒤 쉬는 시간 | `action()`을 시작하는 시각의 간격 |
+| 1초로 정하고 `action()`이 0.3초 걸릴 때 시작 시각 | 0, 1.3, 2.6초 | 0, 1, 2초 |
+| `action()`이 정한 시간보다 오래 걸릴 때 | 끝난 뒤 항상 `delay`만큼 쉰다 | 지나간 시각은 건너뛰고 다음 시각에 실행한다 |
+| 맞는 일 | 상태 확인, 정리 | 일정한 주기의 측정·집계 |
+
+```python
+from datetime import timedelta
+
+from python_library.thread.thread import abFixedDelayThreading
+
+class HealthChecker(abFixedDelayThreading):
+    def __init__(self) -> None:
+        super().__init__(delay=timedelta(seconds=10))
+
+    def action(self) -> None:
+        print("check!")
+
+checker = HealthChecker()
+checker.start()
+...
+checker.stop()  # 기다리는 중이면 남은 시간을 기다리지 않고 끝난다
+checker.join()
+```
+
+- 첫 `action()`은 `start()` 직후 실행한다.
+- `on_exception()`이 예외를 삼키면 똑같이 기다린 뒤 계속 반복한다.
+- `abFixedRateThreading`도 운영체제 스케줄링과 GIL 때문에 매번 조금 늦게 시작할 수 있다. 늦은 만큼 다음 시각이 밀리지는 않는다.
+
+### 3. 큐 기반 스레드 (QueueThread)
 
 공유 큐에서 Job을 꺼내 처리하는 패턴.
 
@@ -52,7 +88,7 @@ class MyWorkerThread(QueueThread):
             job.execute()
 ```
 
-### 3. 매니저 (QueueThreadManager)
+### 4. 매니저 (QueueThreadManager)
 
 워커 스레드를 묶어 관리한다. `action()`에서 매니저 자신의 큐를 소비하거나 다른 로직을 수행한다. 공유 큐가 필요 없으면 `MultiThreadManager`를 쓴다([매니저 고르기](#매니저-고르기)).
 
@@ -69,7 +105,7 @@ class MyManager(QueueThreadManager):
             job.execute()
 ```
 
-### 4. 조립 및 실행
+### 5. 조립 및 실행
 
 ```python
 manager = MyManager()
@@ -141,7 +177,7 @@ while True:
 
 `action()`에서 예외가 발생하면 `run()`이 이를 잡아 `on_exception(e)`를 호출한다.
 **기본 구현은 예외를 다시 던진다(fail-loud)** — 표준 `threading.Thread`와 동일하게
-단발형은 종료되고, 루프형(`abThreading`/`QueueThreading`)은 루프가 끝난다(fail-fast).
+단발형은 종료되고, 루프형(`abThreading`/`abFixedDelayThreading`/`abFixedRateThreading`/`QueueThreading`)은 루프가 끝난다(fail-fast).
 라이브러리가 실패를 조용히 삼키지 않도록 한 의도적 기본값이다.
 
 "한 job이 실패해도 계속 도는" resilient 워커가 필요하면 `on_exception`을 오버라이드해

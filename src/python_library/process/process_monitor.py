@@ -1,14 +1,15 @@
 import threading
 import traceback
 from collections.abc import Callable
+from datetime import timedelta
 from multiprocessing.process import BaseProcess
 from typing import ClassVar
 
 from python_library.process.process import IProcess
-from python_library.thread.thread import abThreading
+from python_library.thread.thread import abFixedDelayThreading
 
 
-class ProcessMonitor(abThreading):
+class ProcessMonitor(abFixedDelayThreading):
     """실행 중인 프로세스를 지켜보다가 비정상 종료를 ``on_abnormal_exit(프로세스 이름, exitcode)``로 알린다.
 
     프로세스를 시작하거나 정지하지 않는다. 지켜보는 프로세스가 모두 끝나면 스스로 끝난다.
@@ -25,7 +26,7 @@ class ProcessMonitor(abThreading):
     _UNKNOWN_EXITCODE: ClassVar[int] = 255
 
     def __init__(self, on_abnormal_exit: Callable[[str, int], None]) -> None:
-        super().__init__()
+        super().__init__(timedelta(seconds=self._INTERVAL))
         # 매니저를 정리하지 않은 프로그램의 종료를 막지 않게 한다
         self.daemon = True
         self._on_abnormal_exit = on_abnormal_exit
@@ -64,9 +65,7 @@ class ProcessMonitor(abThreading):
                 if exitcode:
                     self._notify(process.name, exitcode)
 
-        if self._running:
-            self.event.wait(self._INTERVAL)
-        else:
+        if not self._running:
             self.stop()
 
     @staticmethod

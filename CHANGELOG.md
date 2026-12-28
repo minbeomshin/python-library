@@ -44,12 +44,14 @@
 ### 추가
 
 - process: `on_abnormal_exit()`를 오버라이드하면 하위 프로세스의 비정상 종료를 이름과 `exitcode`로 알린다 (#108)
+- thread: `action()`이 끝난 뒤 일정 시간을 쉬고 반복하는 `abFixedDelayThreading`과, 정해진 시각마다 반복하는 `abFixedRateThreading`을 추가했다. 기다리는 중에 `stop()`을 부르면 바로 끝난다 (#114)
 
 ### 변경
 
 - process: `action()` 예외로 매니저 스레드가 먼저 끝나도 `shutdown()`이 남은 하위 프로세스를 기다리고, 끝나지 않으면 terminate한다 (#108)
 - process: 하위 프로세스의 `start()`가 프로세스를 띄운 뒤 예외를 내도 `shutdown()`이 그 프로세스를 정리한다 (#116)
 - process: 이미 시작한 프로세스를 넣고 매니저를 `start()`하면, 앞의 프로세스를 시작한 뒤 `AssertionError`를 내는 대신 아무것도 시작하지 않고 `RuntimeError`를 던진다 (#116)
+- messaging: `LocalBusServer`가 모든 주소를 자르는 첫 정리를 시작 1분 뒤가 아니라 시작 직후에 한다 (#114)
 
 ## 4.0.0 - 2026-12-22
 
