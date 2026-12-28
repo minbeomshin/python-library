@@ -5,12 +5,8 @@ import os
 import signal
 import stat
 import sys
-import threading
-import time
-from collections.abc import Callable
 from datetime import timedelta
-from multiprocessing.connection import Connection, wait
-from multiprocessing.process import BaseProcess
+from multiprocessing.connection import Connection
 from types import FrameType, TracebackType
 from typing import ClassVar, Self
 
@@ -22,11 +18,15 @@ from python_library.messaging.transport.in_memory.in_memory_stream_client import
     InMemoryStreamClient,
 )
 from python_library.messaging.transport.local.local_bus_manager import LocalBusManager
+from python_library.messaging.transport.local.local_bus_sweeper import LocalBusSweeper
 from python_library.messaging.transport.local.local_stream_client import (
     LocalBusAddress,
 )
 from python_library.messaging.transport.local.local_transport_info_factory import (
     LocalTransportInfoFactory,
+)
+from python_library.messaging.transport.local.parent_exit_watcher import (
+    ParentExitWatcher,
 )
 
 
@@ -95,7 +95,7 @@ class LocalBusServer:
             raise RuntimeError("local bus server is already started")
         reader, writer = multiprocessing.Pipe(duplex=False)
         # daemon이면 shutdown()을 부르지 않고 끝나도 부모 프로세스가 정상 종료할 때 함께 내린다.
-        # 부모가 비정상 종료하는 경우는 서버 프로세스가 직접 알아채고 내려간다(_exit_when_parent_exits).
+        # 부모가 비정상 종료하는 경우는 서버 프로세스가 직접 알아채고 내려간다(ParentExitWatcher).
         process = multiprocessing.Process(
             target=LocalBusServer._serve,
             args=(
@@ -178,13 +178,8 @@ class LocalBusServer:
         bus = InMemoryStreamClient(retention=retention)
         parent = multiprocessing.parent_process()
         if parent is not None:
-            LocalBusServer._start_daemon_thread(
-                LocalBusServer._exit_when_any_ready,
-                LocalBusServer._parent_exit_handles(parent),
-            )
-        LocalBusServer._start_daemon_thread(
-            LocalBusServer._sweep_forever, bus, sweep_interval
-        )
+            ParentExitWatcher(parent).start()
+        LocalBusSweeper(bus, sweep_interval).start()
 
         # 버스 인스턴스 하나를 모든 접속이 함께 쓰도록, 이 프로세스에서만 쓰는 하위 클래스에 그 인스턴스를 돌려주는 함수를 등록한다.
         class ServingManager(LocalBusManager):
@@ -203,10 +198,6 @@ class LocalBusServer:
         writer.send(server.address)
         writer.close()
         server.serve_forever()
-
-    @staticmethod
-    def _start_daemon_thread(target: Callable[..., None], *args: object) -> None:
-        threading.Thread(target=target, args=args, daemon=True).start()
 
     @classmethod
     def _lock_address(cls, address: LocalBusAddress | None) -> str | None:
@@ -234,30 +225,6 @@ class LocalBusServer:
         with contextlib.suppress(FileNotFoundError):
             if stat.S_ISSOCK(os.lstat(address).st_mode):
                 os.unlink(address)
-
-    @staticmethod
-    def _parent_exit_handles(parent: BaseProcess) -> list[int]:
-        # sentinel은 부모가 가진 파이프의 쓰는 쪽이 모두 닫혀야 알린다. fork로 띄운 부모의 자식도 그 쪽을 물려받으므로,
-        # 그 자식이 남아 있으면 부모가 죽어도 알리지 않는다. 리눅스는 pidfd로 부모 프로세스 자체의 종료도 기다린다.
-        # 부모가 start()에서 주소를 기다리는 동안 열므로, pid가 다른 프로세스에 다시 쓰였을 걱정은 없다.
-        handles = [parent.sentinel]
-        if parent.pid is not None:
-            with contextlib.suppress(AttributeError, OSError):
-                handles.append(os.pidfd_open(parent.pid))
-        return handles
-
-    @staticmethod
-    def _exit_when_any_ready(handles: list[int]) -> None:
-        # daemon 프로세스는 부모가 정상 종료할 때만 함께 내려가므로, 부모가 SIGKILL 등으로 죽으면 고아로 남아 주소를 붙잡는다.
-        # 신호 처리기는 메인 스레드에서 돌므로, 자신에게 SIGTERM을 보내 shutdown()과 같은 정상 종료 절차를 밟는다.
-        wait(handles)
-        os.kill(os.getpid(), signal.SIGTERM)
-
-    @staticmethod
-    def _sweep_forever(bus: InMemoryStreamClient, interval: timedelta) -> None:
-        while True:
-            time.sleep(interval.total_seconds())
-            bus.trim_all()
 
     @staticmethod
     def _exit_on_signal(signum: int, frame: FrameType | None) -> None:

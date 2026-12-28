@@ -14,7 +14,7 @@ multiprocessing.Process
 MultiProcessManager             # 여러 프로세스를 함께 시작·감시·정지 (abThread 상속, 감시는 ProcessMonitor에 맡김)
 └── QueueProcessManager         # 공유 큐를 만들어 QueueProcess에 연결
 
-ProcessMonitor                  # 프로세스의 비정상 종료를 감시 (abThreading 상속)
+ProcessMonitor                  # 프로세스의 비정상 종료를 감시 (abFixedDelayThreading 상속)
 ```
 
 ---
