@@ -3,6 +3,24 @@
 버전은 [Semantic Versioning](https://semver.org/lang/ko/)을 따른다. 영역(패키지)별로 나눠 적고, 하위 호환되지 않는 변경은 옮겨 가는 방법을 함께 적는다.
 번호는 GitHub Issue 번호다.
 
+## Unreleased
+
+### 하위 호환되지 않는 변경
+
+#### messaging: LOCAL 전송과 메모리 구현 제거 (#121)
+
+쓰는 제품이 없어 `LocalBusServer`, `LocalStreamClient`, `LocalTransportInfoFactory`와 테스트용 `InMemoryStreamClient`, `InMemoryTransportInfoFactory`, `InMemoryStateStore`를 없앴다. 전송은 Redis Streams, 상태 저장소는 `RedisStateStore`만 남는다.
+
+| 4.1.0 | 이후 |
+|---|---|
+| 같은 앱 안의 프로세스끼리 LOCAL 버스로 주고받기 | `QueueProcessManager`의 공유 큐. 꺼낸 메시지는 처리 중 죽으면 사라진다 |
+| 처리 중 죽어도 다시 전달돼야 하는 작업 | Redis Streams 전송(`RedisStreamTransportInfoFactory`) |
+| 테스트에서 `InMemoryTransportInfoFactory`, `InMemoryStateStore` | 로컬 Redis에 접속한 `RedisStreamTransportInfoFactory`, `RedisStateStore` |
+
+### 변경
+
+- messaging: `REDIS_URL`이 없으면 Redis가 필요한 messaging 테스트를 건너뛰지 않고 실패로 처리한다 (#121)
+
 ## 4.1.0 - 2026-12-28
 
 하위 호환되지 않는 변경이 있지만, 쓰는 제품이 작성자의 것뿐이라 MAJOR 대신 MINOR로 올린다.

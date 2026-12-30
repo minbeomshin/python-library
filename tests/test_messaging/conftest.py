@@ -28,16 +28,11 @@ else:
 
     from python_library.messaging.protocol import E_MESSAGE_KIND, Envelope, Message
     from python_library.messaging.store import (
-        InMemoryStateStore,
         IStateStore,
         RedisStateStore,
     )
     from python_library.messaging.transport import (
-        InMemoryStreamClient,
-        InMemoryTransportInfoFactory,
         ITransport,
-        LocalBusServer,
-        LocalStreamClient,
         RedisStreamClient,
         RedisStreamTransportInfoFactory,
         TransportFactory,
@@ -56,13 +51,6 @@ else:
     def make_message() -> Callable[..., Message[Greeting]]:
         return _make_message
 
-    class FakeClock:
-        def __init__(self) -> None:
-            self.now = 0.0
-
-        def __call__(self) -> float:
-            return self.now
-
     @dataclass(frozen=True)
     class TransportHarness:
         make: Callable[..., ITransport]
@@ -70,34 +58,6 @@ else:
         send_raw: Callable[[str, Mapping[str, str]], None]
         read_raw: Callable[[str], list[dict[str, str]]]
         close: Callable[[], None]
-
-    def _in_memory_harness() -> TransportHarness:
-        clock = FakeClock()
-        client = InMemoryStreamClient(clock)
-        info_factory = InMemoryTransportInfoFactory(client)
-        default_claim_idle = timedelta(seconds=30)
-        longest_claim_idle = default_claim_idle
-
-        def make(
-            consumer: str,
-            claim_idle: timedelta = default_claim_idle,
-            max_deliveries: int | None = None,
-        ) -> ITransport:
-            nonlocal longest_claim_idle
-            longest_claim_idle = max(longest_claim_idle, claim_idle)
-            factory = TransportFactory(info_factory, claim_idle, max_deliveries)
-            return factory.create_transport(consumer)
-
-        def pass_claim_idle() -> None:
-            clock.now += longest_claim_idle.total_seconds()
-
-        return TransportHarness(
-            make=make,
-            pass_claim_idle=pass_claim_idle,
-            send_raw=client.append,
-            read_raw=client.entries,
-            close=lambda: None,
-        )
 
     # 실제 시간이 지나야 넘겨받으므로 짧게 둔다. 테스트의 각 단계가 이 시간 안에 끝나야 의도하지 않은 넘겨받기가 없다.
     REDIS_TEST_CLAIM_IDLE = timedelta(milliseconds=300)
@@ -110,7 +70,8 @@ else:
     def redis_url() -> str:
         url = os.environ.get("REDIS_URL")
         if not url:
-            pytest.skip("REDIS_URL is not set")
+            # 전송과 상태 저장소는 Redis로만 확인하므로, 건너뛰면 검증 없이 통과한 것처럼 보인다.
+            pytest.fail("REDIS_URL is not set (see README)", pytrace=False)
         return url
 
     def _new_redis_prefix() -> str:
@@ -175,48 +136,10 @@ else:
             close=close,
         )
 
-    # Redis 하네스처럼 실제 시간이 지나야 넘겨받는다.
-    LOCAL_TEST_CLAIM_IDLE = timedelta(milliseconds=300)
-    # 서버 프로세스의 시계와 이 프로세스의 sleep이 어긋나도 claim_idle을 확실히 넘기도록 더 기다린다.
-    LOCAL_CLAIM_IDLE_MARGIN = timedelta(milliseconds=50)
-
-    def _local_harness() -> TransportHarness:
-        server = LocalBusServer()
-        server.start()
-        info_factory = server.info_factory()
-        raw_client = info_factory.create_stream_client()
-        assert isinstance(raw_client, LocalStreamClient)
-        longest_claim_idle = LOCAL_TEST_CLAIM_IDLE
-
-        def make(
-            consumer: str,
-            claim_idle: timedelta = LOCAL_TEST_CLAIM_IDLE,
-            max_deliveries: int | None = None,
-        ) -> ITransport:
-            nonlocal longest_claim_idle
-            # Redis 하네스와 같은 이유로 넘겨받기를 끄려는 아주 긴 claim_idle은 기다리지 않는다.
-            if claim_idle <= REDIS_MAX_PASSABLE_CLAIM_IDLE:
-                longest_claim_idle = max(longest_claim_idle, claim_idle)
-            factory = TransportFactory(info_factory, claim_idle, max_deliveries)
-            return factory.create_transport(consumer)
-
-        def pass_claim_idle() -> None:
-            time.sleep((longest_claim_idle + LOCAL_CLAIM_IDLE_MARGIN).total_seconds())
-
-        return TransportHarness(
-            make=make,
-            pass_claim_idle=pass_claim_idle,
-            send_raw=raw_client.append,
-            read_raw=raw_client.entries,
-            close=server.shutdown,
-        )
-
-    @pytest.fixture(params=["in_memory", "redis", "local"])
+    @pytest.fixture(params=["redis"])
     def harness(request: pytest.FixtureRequest) -> Iterator[TransportHarness]:
         factories = {
-            "in_memory": _in_memory_harness,
             "redis": lambda: _redis_harness(request.getfixturevalue("redis_url")),
-            "local": _local_harness,
         }
         harness = factories[request.param]()
         yield harness
@@ -225,23 +148,10 @@ else:
     @dataclass(frozen=True)
     class StateStoreHarness:
         store: IStateStore
-        # 만료를 확인할 때 쓰는 TTL. Redis는 실제로 기다리므로 짧다.
+        # 만료를 확인할 때 쓰는 TTL. 실제로 기다리므로 짧다.
         short_ttl: timedelta
         pass_ttl: Callable[[timedelta], None]
         close: Callable[[], None]
-
-    def _in_memory_state_store_harness() -> StateStoreHarness:
-        clock = FakeClock()
-
-        def pass_ttl(ttl: timedelta) -> None:
-            clock.now += ttl.total_seconds()
-
-        return StateStoreHarness(
-            store=InMemoryStateStore(clock),
-            short_ttl=timedelta(seconds=30),
-            pass_ttl=pass_ttl,
-            close=lambda: None,
-        )
 
     # 테스트의 각 단계가 이 시간 안에 끝나야 의도하지 않은 만료가 없다.
     REDIS_TEST_SHORT_TTL = timedelta(milliseconds=300)
@@ -263,12 +173,11 @@ else:
             close=close,
         )
 
-    @pytest.fixture(params=["in_memory", "redis"])
+    @pytest.fixture(params=["redis"])
     def state_store_harness(
         request: pytest.FixtureRequest,
     ) -> Iterator[StateStoreHarness]:
         factories = {
-            "in_memory": _in_memory_state_store_harness,
             "redis": lambda: _redis_state_store_harness(
                 request.getfixturevalue("redis_url")
             ),
