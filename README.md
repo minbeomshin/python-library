@@ -19,7 +19,7 @@ src/python_library/
 ├── job_queue/      # Job 큐 추상화
 ├── process/        # 멀티프로세스 기반 병렬 처리
 ├── thread/         # 멀티스레드 기반 병렬 처리
-├── messaging/      # 서버 간 메시지 통신 코어 (봉투, 코덱, 전송 계약, Redis Streams 전송, LOCAL 전송, TTL 상태 저장소) · 선택 설치 messaging
+├── messaging/      # 서버 간 메시지 통신 코어 (봉투, 코덱, 전송 계약, Redis Streams 전송, TTL 상태 저장소) · 선택 설치 messaging
 ├── category/       # 계층적 컴포넌트 조직 (Composite 패턴)
 ├── configure/      # conf 기반 설정 관리 (Singleton)
 ├── delegate/       # 타입 안전한 콜백 패턴 (Action, Func)
@@ -150,7 +150,7 @@ $ uv run pytest --cov=python_library
 $ uv run pytest tests/test_logger/
 ```
 
-외부 환경이 필요한 테스트는 아래 환경 변수가 없으면 skip된다. skip 사유는 `uv run pytest -rs`로 확인한다.
+외부 환경이 필요한 테스트는 아래 환경 변수가 없으면 skip된다. 다만 `tests/test_messaging`의 Redis 항목은 skip하지 않고 실패한다. Redis 없이는 전송과 상태 저장소를 확인할 수 없기 때문이다. skip 사유는 `uv run pytest -rs`로 확인한다.
 
 | 대상 | 환경 변수 | 비고 |
 |------|-----------|------|
